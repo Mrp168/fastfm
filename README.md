@@ -9,11 +9,19 @@ directory listing through batched `NtQueryDirectoryFile` calls, live updates thr
 the NTFS USN journal, folder sizes from an MFT index, and a hand-rolled copy engine
 tuned by measurement rather than guesswork.
 
-The result is a ~1.3 MB binary that idles at 7–11 MB of RAM.
+The result is a 3.2 MB exe (1.33 MB portable zip) that idles at 7–11 MB of RAM.
+
+## Download
+
+**[Download fastfm v0.1.0-beta.1 (portable ZIP, 1.33 MB)](https://github.com/Mrp168/fastfm/releases/tag/v0.1.0-beta.1)** — no installer, just unzip and run `fastfm.exe`. Windows x64.
+
+This is an early beta. The exe is not code-signed yet, so Windows SmartScreen will warn on first run ("More info" → "Run anyway"). Verify your download against `SHA256SUMS.txt` on the release page.
+
+fastfm runs normally as a standard user. Running it elevated (as administrator) is optional and unlocks raw $MFT access for instant folder sizes; everything else works without it.
 
 ## Benchmarks
 
-Measured on the author's machine: Ryzen 7 9700X, RTX 5070, 32 GB RAM, Gen4 SSD, Windows, elevated. Your numbers
+Measured on the author's machine: Ryzen 7 9700X, RTX 5070, 32 GB RAM, Gen4 SSD, Windows, elevated. Benchmarks were run elevated for $MFT access; normal use does not require administrator rights. Your numbers
 will differ — run `fastfm.exe --diag` and `fastfm.exe --bench-threads` to measure
 on your own system. Copy tests are 5-run medians; small-file copy speed depends
 heavily on the destination drive and antivirus, so both a system drive (C:) and a
@@ -29,7 +37,7 @@ secondary drive (D:) are shown.
 | Copy 10,000 × 4 KB files → C: (2 threads, median) | 1.72 s |
 | MFT size index, 1.44M files | ~1.3–1.6 s (background) |
 | RAM at startup | 7–11 MB |
-| Binary size (zipped) | ~1.3 MB |
+| Binary size | 3.2 MB exe (1.33 MB portable zip) |
 
 Notes from tuning, for the curious:
 
@@ -52,7 +60,7 @@ Where two sources disagree, both are shown and the difference explained.
 
 | File manager | Already running (warm) | Cold start | RAM with 100k listed | Measured on |
 | --- | --- | --- | --- | --- |
-| **fastfm** | **49 ms** | **71 ms** | 26 MB at first frame, ~94 MB peak incl. MFT index of all drives | Ryzen 7 9700X, 32 GB, Gen4 SSD (this repo) |
+| **fastfm** | **49 ms** | **71 ms** | 26 MB at first frame, ~94 MB peak in that session (drives are indexed lazily on demand, so typical RAM stays lower) | Ryzen 7 9700X, 32 GB, Gen4 SSD (this repo) |
 | [rustyfiles](https://github.com/gelenmedya/rustyfiles) 1.1.5 | 101 ms | 237 ms | 52 MB warm / 63 MB cold | Ryzen 7 9800X3D, 32 GB, NVMe, Win11 (their README, 2026-12-08) |
 | [Arke](https://github.com/Koimsurai/Arke) 0.12 | 111 ms | 362 ms | 73 MB warm / 66 MB cold | same machine, measured by rustyfiles (their README) |
 | Arke (own measurement) | — | ~700 ms | 128 MB | Intel i9-13900, 64 GB, Samsung 990 PRO, Win11 (Arke README) |
@@ -85,7 +93,7 @@ on both. Reproduce with `fastfm.exe --bench-threads`.
 | --- | --- | --- | --- |
 | Language / UI | Rust, raw Win32 + GDI, no UI framework | Rust, GPUI | Rust, GPUI |
 | Platforms | Windows x64 | Windows, macOS | Windows |
-| Download size | 1.4 MB portable zip (3.2 MB exe) | ~50 MB installer | single exe (see their releases) |
+| Download size | 1.33 MB portable zip (3.2 MB exe) | ~50 MB installer | single exe (see their releases) |
 | RAM at startup | 7–11 MB | ~32 MB (1 tab) | — |
 | License | MIT | MIT | AGPL-3.0 |
 | Live updates | NTFS USN journal | NTFS change journal | NTFS change journal |
@@ -119,7 +127,7 @@ Requires Rust (stable) and the Windows SDK / MSVC build tools.
 
 ```powershell
 cargo build --release
-.\target\release\fastfm.exe --diag
+.\target\release\fastfm.exe --diag | Out-Host
 ```
 
 ## License
