@@ -39,6 +39,10 @@ Most modern file managers carry a heavy UI stack between you and your files. fas
 | --- | --- | --- |
 | Listing, sorting and copying run off the window's thread. A folder of 100,000 files opens in 49 ms warm, 71 ms cold. | Every folder shows its real size, from an MFT index — no right-click, Properties, wait. | ~24,000 lines of Rust, 5 dependencies, MIT licensed. Build it yourself in one command. |
 
+![fastfm footprint: 3.2 MB exe, 7–11 MB RAM, 5 dependencies, zero telemetry](docs/footprint.png)
+
+![How fastfm touches your files: Recycle Bin delete, undo, lazy indexing, opt-in shell integration, no network](docs/safety.png)
+
 ## Download
 
 **[fastfm v0.1.0-beta.1 — portable ZIP, 1.33 MB](https://github.com/Mrp168/fastfm/releases/tag/v0.1.0-beta.1)** · Windows x64 · no installer, unzip and run `fastfm.exe`.
