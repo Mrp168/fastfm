@@ -1,0 +1,258 @@
+use crate::config::PRESETS;
+use std::ffi::c_void;
+use windows::Win32::Foundation::HWND;
+
+const MF_STRING: u32 = 0x0000;
+const MF_GRAYED: u32 = 0x0001;
+const MF_CHECKED: u32 = 0x0008;
+const MF_POPUP: u32 = 0x0010;
+const MF_SEPARATOR: u32 = 0x0800;
+
+const TPM_LEFTALIGN: u32 = 0x0000;
+const TPM_RIGHTBUTTON: u32 = 0x0002;
+const TPM_RETURNCMD: u32 = 0x0100;
+
+const CMD_OPEN: u32 = 100;
+const CMD_OPEN_NEW_TAB: u32 = 101;
+const CMD_EXTRACT_ZIP: u32 = 102;
+const CMD_CUT: u32 = 103;
+const CMD_COPY: u32 = 104;
+const CMD_COPY_PATH: u32 = 105;
+const CMD_PASTE: u32 = 106;
+const CMD_RENAME: u32 = 107;
+const CMD_RECYCLE: u32 = 108;
+const CMD_PERM_DELETE: u32 = 109;
+const CMD_NEW_FOLDER: u32 = 110;
+const CMD_REFRESH: u32 = 111;
+const CMD_TOGGLE_SIDEBAR: u32 = 112;
+const CMD_OPEN_CONFIG: u32 = 113;
+const CMD_RELOAD_CONFIG: u32 = 114;
+const CMD_WINDOWS_MENU: u32 = 115;
+const CMD_COMPRESS_ZIP: u32 = 116;
+const CMD_COMPRESS_ZIP_STORE: u32 = 117;
+const CMD_SHELF_ADD: u32 = 118;
+const CMD_TOGGLE_SHELF: u32 = 119;
+const CMD_THEME_BASE: u32 = 200;
+
+#[link(name = "user32")]
+#[allow(non_snake_case)]
+extern "system" {
+    fn CreatePopupMenu() -> *mut c_void;
+    fn DestroyMenu(hMenu: *mut c_void) -> i32;
+    fn AppendMenuW(hMenu: *mut c_void, uFlags: u32, uIDNewItem: usize, lpNewItem: *const u16) -> i32;
+    fn TrackPopupMenuEx(
+        hmenu: *mut c_void,
+        uFlags: u32,
+        x: i32,
+        y: i32,
+        hwnd: *mut c_void,
+        lptpm: *const c_void,
+    ) -> u32;
+}
+
+pub struct MenuContext<'a> {
+    pub in_zip: bool,
+    pub on_background: bool,
+    pub sel_count: usize,
+    pub single_is_dir: bool,
+    pub single_is_zip: bool,
+    pub has_clipboard_files: bool,
+    pub show_sidebar: bool,
+    pub active_theme: &'a str,
+}
+
+pub enum FastMenuAction {
+    None,
+    Open,
+    OpenInNewTab,
+    ExtractZip,
+    CompressZip,
+    CompressZipStore,
+    Cut,
+    Copy,
+    CopyPath,
+    ShelfAdd,
+    ToggleShelf,
+    Paste,
+    Rename,
+    RecycleDelete,
+    PermDelete,
+    NewFolder,
+    Refresh,
+    ToggleSidebar,
+    SetTheme(String),
+    OpenConfig,
+    ReloadConfig,
+    OpenWindowsMenu,
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+unsafe fn add_item(menu: *mut c_void, id: u32, label: &str, enabled: bool) {
+    let w = wide(label);
+    let flags = if enabled { MF_STRING } else { MF_STRING | MF_GRAYED };
+    AppendMenuW(menu, flags, id as usize, w.as_ptr());
+}
+
+unsafe fn add_sep(menu: *mut c_void) {
+    AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+}
+
+fn capitalize(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        None => String::new(),
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+    }
+}
+
+pub fn show_fast_menu(
+    hwnd: HWND,
+    screen_x: i32,
+    screen_y: i32,
+    ctx: &MenuContext,
+) -> FastMenuAction {
+    unsafe {
+        let hmenu = CreatePopupMenu();
+        if hmenu.is_null() {
+            return FastMenuAction::None;
+        }
+
+        if ctx.in_zip {
+            if !ctx.on_background && ctx.sel_count == 1 {
+                add_item(hmenu, CMD_OPEN, "Open\tEnter", true);
+                if ctx.single_is_dir {
+                    add_item(hmenu, CMD_OPEN_NEW_TAB, "Open in New Tab", true);
+                }
+                add_sep(hmenu);
+            }
+            add_item(hmenu, CMD_EXTRACT_ZIP, "Extract Archive Here...", true);
+            if !ctx.on_background && ctx.sel_count > 0 {
+                add_item(hmenu, CMD_COPY_PATH, "Copy Path\tCtrl+Shift+C", true);
+            }
+            add_sep(hmenu);
+            add_item(hmenu, CMD_REFRESH, "Refresh\tF5", true);
+        } else if !ctx.on_background && ctx.sel_count > 0 {
+            if ctx.sel_count == 1 {
+                add_item(hmenu, CMD_OPEN, "Open\tEnter", true);
+                if ctx.single_is_dir || ctx.single_is_zip {
+                    add_item(hmenu, CMD_OPEN_NEW_TAB, "Open in New Tab", true);
+                }
+                if ctx.single_is_zip {
+                    add_item(hmenu, CMD_EXTRACT_ZIP, "Extract Archive Here...", true);
+                }
+            }
+            add_item(hmenu, CMD_COMPRESS_ZIP, "Compress to ZIP...\tCtrl+Shift+Z", true);
+            add_item(hmenu, CMD_COMPRESS_ZIP_STORE, "Compress to ZIP (Store 0%)...", true);
+            add_sep(hmenu);
+            add_item(hmenu, CMD_CUT, "Cut\tCtrl+X", true);
+            add_item(hmenu, CMD_COPY, "Copy\tCtrl+C", true);
+            add_item(hmenu, CMD_COPY_PATH, "Copy Full Path\tCtrl+Shift+C", true);
+            add_item(hmenu, CMD_SHELF_ADD, "Add to Drop Shelf\tCtrl+Shift+D", true);
+            add_item(hmenu, CMD_PASTE, "Paste\tCtrl+V", ctx.has_clipboard_files);
+            add_sep(hmenu);
+            if ctx.sel_count == 1 {
+                add_item(hmenu, CMD_RENAME, "Rename\tF2", true);
+            }
+            add_item(hmenu, CMD_RECYCLE, "Delete (Recycle Bin)\tDel", true);
+            add_item(hmenu, CMD_PERM_DELETE, "Delete Permanently\tShift+Del", true);
+            add_sep(hmenu);
+            add_item(hmenu, CMD_WINDOWS_MENU, "Windows Shell Menu...\tShift+Right-Click", true);
+        } else {
+            add_item(hmenu, CMD_PASTE, "Paste\tCtrl+V", ctx.has_clipboard_files);
+            add_item(hmenu, CMD_NEW_FOLDER, "New Folder\tCtrl+Shift+N", true);
+            add_item(hmenu, CMD_REFRESH, "Refresh\tF5", true);
+            add_sep(hmenu);
+            add_item(
+                hmenu,
+                CMD_TOGGLE_SIDEBAR,
+                if ctx.show_sidebar {
+                    "Hide Sidebar\tCtrl+B"
+                } else {
+                    "Show Sidebar\tCtrl+B"
+                },
+                true,
+            );
+            add_item(hmenu, CMD_TOGGLE_SHELF, "Toggle Drop Shelf\tCtrl+Shift+B", true);
+            append_theme_submenu(hmenu, ctx.active_theme);
+            add_sep(hmenu);
+            add_item(hmenu, CMD_WINDOWS_MENU, "Windows Shell Menu...\tShift+Right-Click", true);
+        }
+
+        if ctx.in_zip || (!ctx.on_background && ctx.sel_count > 0) {
+            add_sep(hmenu);
+            append_theme_submenu(hmenu, ctx.active_theme);
+        }
+
+        let cmd = TrackPopupMenuEx(
+            hmenu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTALIGN,
+            screen_x,
+            screen_y,
+            hwnd.0,
+            std::ptr::null(),
+        );
+        DestroyMenu(hmenu);
+
+        if cmd >= CMD_THEME_BASE && cmd < CMD_THEME_BASE + PRESETS.len() as u32 {
+            let idx = (cmd - CMD_THEME_BASE) as usize;
+            return FastMenuAction::SetTheme(PRESETS[idx].to_string());
+        }
+
+        match cmd {
+            CMD_OPEN => FastMenuAction::Open,
+            CMD_OPEN_NEW_TAB => FastMenuAction::OpenInNewTab,
+            CMD_EXTRACT_ZIP => FastMenuAction::ExtractZip,
+            CMD_COMPRESS_ZIP => FastMenuAction::CompressZip,
+            CMD_COMPRESS_ZIP_STORE => FastMenuAction::CompressZipStore,
+            CMD_CUT => FastMenuAction::Cut,
+            CMD_COPY => FastMenuAction::Copy,
+            CMD_COPY_PATH => FastMenuAction::CopyPath,
+            CMD_SHELF_ADD => FastMenuAction::ShelfAdd,
+            CMD_TOGGLE_SHELF => FastMenuAction::ToggleShelf,
+            CMD_PASTE => FastMenuAction::Paste,
+            CMD_RENAME => FastMenuAction::Rename,
+            CMD_RECYCLE => FastMenuAction::RecycleDelete,
+            CMD_PERM_DELETE => FastMenuAction::PermDelete,
+            CMD_NEW_FOLDER => FastMenuAction::NewFolder,
+            CMD_REFRESH => FastMenuAction::Refresh,
+            CMD_TOGGLE_SIDEBAR => FastMenuAction::ToggleSidebar,
+            CMD_OPEN_CONFIG => FastMenuAction::OpenConfig,
+            CMD_RELOAD_CONFIG => FastMenuAction::ReloadConfig,
+            CMD_WINDOWS_MENU => FastMenuAction::OpenWindowsMenu,
+            _ => FastMenuAction::None,
+        }
+    }
+}
+
+unsafe fn append_theme_submenu(parent: *mut c_void, active_theme: &str) {
+    let sub = CreatePopupMenu();
+    if sub.is_null() {
+        return;
+    }
+    for (i, &preset) in PRESETS.iter().enumerate() {
+        let label = if preset == "windy" {
+            "Windy (Light)".to_string()
+        } else {
+            capitalize(preset)
+        };
+        let w = wide(&label);
+        let flags = if preset == active_theme {
+            MF_STRING | MF_CHECKED
+        } else {
+            MF_STRING
+        };
+        AppendMenuW(sub, flags, (CMD_THEME_BASE + i as u32) as usize, w.as_ptr());
+    }
+    add_sep(sub);
+    add_item(sub, CMD_OPEN_CONFIG, "Edit config.toml...", true);
+    add_item(sub, CMD_RELOAD_CONFIG, "Reload config.toml", true);
+
+    let title = wide("Theme\tCtrl+Shift+T");
+    AppendMenuW(parent, MF_POPUP, sub as usize, title.as_ptr());
+}
+
+
+
