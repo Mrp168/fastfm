@@ -7,7 +7,9 @@ No UI framework. No Electron. No webview. A 3.2 MB exe that idles at 7–11 MB o
 
 [![Version](https://img.shields.io/badge/version-v0.1.0--beta.1-2ea44f.svg)](https://github.com/Mrp168/fastfm/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey.svg)](#download)
+[![Build](https://github.com/Mrp168/fastfm/actions/workflows/build.yml/badge.svg)](https://github.com/Mrp168/fastfm/actions/workflows/build.yml)
 
 [![Download fastfm for Windows](https://img.shields.io/badge/Download_for_Windows-1.33_MB_portable_ZIP-2ea44f?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/Mrp168/fastfm/releases/tag/v0.1.0-beta.1)
 
@@ -130,6 +132,8 @@ Sources: [rustyfiles README](https://github.com/gelenmedya/rustyfiles#how-fast) 
 - Explorer context-menu integration (`--install-shell` / `--uninstall-shell`)
 - OLE drag & drop, shell associations, themes with DPI-aware rebuilds
 - Built-in diagnostics and benchmarks: `--diag`, `--bench`, `--bench-threads`
+
+More: [How fastfm works](docs/architecture.md) · [Keyboard shortcuts](docs/keyboard-shortcuts.md) · [Changelog](CHANGELOG.md)
 
 ## FAQ
 
