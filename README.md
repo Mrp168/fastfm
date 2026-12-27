@@ -13,7 +13,7 @@ The result is a ~1.3 MB binary that idles at 7–11 MB of RAM.
 
 ## Benchmarks
 
-Measured on the author's machine (16-thread CPU, Windows, elevated). Your numbers
+Measured on the author's machine: Ryzen 7 9700X, RTX 5070, 32 GB RAM, Gen4 SSD, Windows, elevated. Your numbers
 will differ — run `fastfm.exe --diag` and `fastfm.exe --bench-threads` to measure
 on your own system. Copy tests are 5-run medians; small-file copy speed depends
 heavily on the destination drive and antivirus, so both a system drive (C:) and a
