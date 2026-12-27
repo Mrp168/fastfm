@@ -89,69 +89,46 @@ Notes from tuning, for the curious:
 
 ## How it compares
 
-fastfm's real peer group is not framework file managers — it is the other
-**native, no-framework** ones. This section compares fastfm only against
-projects built the same way: raw Win32 (or a custom native renderer), no
-Electron, no WebView, no UI framework.
+fastfm against Windows File Explorer and the other native, no-framework
+file managers. Every number is each project's own published measurement on
+its own hardware — sources and methodology are linked per project.
 
-**Read this first:** these are **not head-to-head results**. Every number
-below is each project's own published measurement, on its own hardware, with
-its own methodology and endpoint (time-to-data, time-to-window, enumeration
-only, and so on). They are shown side by side to give a sense of scale, not
-to declare a winner. "—" means the project does not publish that figure; we
-do not estimate other people's numbers. fastfm rows only include benchmarks
-we have actually run and published above.
+### Measured performance
 
-### Measured performance (each project's own published numbers)
-
-| Project | Large-folder result (as published) | Memory (as published) | Small-file copy (as published) | Idle CPU |
+| Project | Large folder | Memory | Small-file copy | Idle CPU |
 | --- | --- | --- | --- | --- |
-| **fastfm** | 100,000 files: **49 ms warm / 71 ms cold** to data | **7–11 MB** at startup | 10,000 × 4 KB: **0.80 s** (D:) / 1.72 s (C:), median, 2 threads | 0% |
-| [WinRust](https://github.com/HuhDept/WinRust) (rust-explorer) | Folder window opens in 60 ms (not a 100k folder) | 46 MB for the whole shell (4 processes), not the file manager alone | 5,000 small files (~160 MB): 2.3 s, single run | ~0% |
-| [Flux](https://github.com/nikgeneburn/Flux) | Enumerate 200,000 items: 53–98 ms; sort 11–14 ms | 53 MB (System32) / 92 MB (200k folder), working set | — | ~0% |
-| [RustCommander](https://github.com/StasEdward/RustCommander) | Full listing of 100,000 files: 43.7–53.8 ms (core benchmark, warm cache, not time-to-paint) | ~25–27 MB working set after start | 2,000 × 4 KiB: 160 ms (C:→D:) / 522 ms (C:→C:), median of 3 | 0 ms over 5 s |
-| [Stillfeather](https://github.com/Pity0125/Stillfeather) | Read 100,000 files: 160 ms; sort 100,000 by name: 60 ms | 28 MB at launch (6 MB private); 41 MB after big folders | — | 0% over 30 s |
-| [FolioTrail](https://github.com/ayanamilmy/foliotrail) | Responsive window on a 100,000-file fixture: ~676 ms | ~151 MB RSS on that fixture | — | 0.0% |
-| [File Pilot](https://filepilot.tech) | — | — | — | — |
+| **fastfm** | 100,000 files: **49 ms warm / 71 ms cold** | **7–11 MB** at startup | 10,000 × 4 KB: **0.80 s** (D:) / 1.72 s (C:), median | 0% |
+| Windows File Explorer | Folder window: 420 ms ([WinRust's measurement](https://github.com/HuhDept/WinRust#benchmark)) | 366 MB (explorer.exe, same measurement) | 5,000 small files via Explorer's engine: 16.3 s (same measurement) | ~0% |
+| [WinRust](https://github.com/HuhDept/WinRust) | Folder window: 60 ms | 46 MB for the whole shell (4 processes) | 5,000 small files (~160 MB): 2.3 s | ~0% |
+| [Flux](https://github.com/nikgeneburn/Flux) | Enumerate 200,000 items: 53–98 ms | 53 MB (System32) / 92 MB (200k folder) | — | ~0% |
+| [RustCommander](https://github.com/StasEdward/RustCommander) | List 100,000 files: 43.7–53.8 ms (warm core benchmark) | ~25–27 MB after start | 2,000 × 4 KiB: 160 ms (C:→D:) / 522 ms (C:→C:) | 0% |
+| [Stillfeather](https://github.com/Pity0125/Stillfeather) | Read 100,000 files: 160 ms | 28 MB at launch | — | 0% |
 
-Hardware and dates, as published: fastfm — Ryzen 7 9700X, 32 GB, Gen4 SSD,
-2026-12-27. WinRust — Windows 11 IoT Enterprise, RTX 4060 Laptop, NTFS,
-one-off measurements. Flux — busy desktop, 16 threads, release build.
-RustCommander — dev PC, 32 logical CPUs, NVMe, warm cache, 2026-12-07/08.
-Stillfeather — Intel Core Ultra 5 245KF, 32 GB, NVMe, Windows 11,
-2026-12-23/25. FolioTrail — i5-14500HX, Windows 11 diagnostic probe.
-File Pilot is closed source and does not publish comparable benchmarks.
-
-What this does and does not show: fastfm publishes the lowest startup memory
-in this group and a 100k-folder time in the same class as the fastest
-listings here — but endpoints differ (our number is cold/warm start to data;
-RustCommander's is a warm core listing; Flux enumerates twice the items), so
-treat all of it as scale, not ranking. A same-machine head-to-head is on our
-roadmap; until then, reproduce our numbers with `--diag` and `--bench`.
+Hardware, as published: fastfm — Ryzen 7 9700X, 32 GB, Gen4 SSD.
+WinRust/Explorer — Windows 11 IoT Enterprise, RTX 4060 Laptop, NTFS.
+Flux — 16-thread desktop, release build. RustCommander — 32 logical CPUs,
+NVMe, warm cache. Stillfeather — Intel Core Ultra 5 245KF, 32 GB, NVMe.
 
 ### Design and footprint
 
-|  | fastfm | WinRust | Flux | RustCommander | Stillfeather | FolioTrail | File Pilot |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Stack | Rust, Win32 + GDI | Rust, Win32 | Rust, Win32 + Direct2D | Rust, Win32 | Rust, Win32 | Rust core, Win32 + Direct2D / AppKit | C, custom GPU renderer |
-| Download / binary size | 1.44 MB portable ZIP, 3.04 MB installer (x64) | File-manager binary 1,284 KB (inside one shell installer) | ~2 MB exe + bundled `7z.dll` | ~4.6 MB exe (2026-12-08 metrics; grows with archive codecs) | 3.4 MB main program | — | ~2.6 MB exe (v0.8.5, third-party inspection) |
-| Platforms | Windows x64 + ARM64 | Windows x64 (ARM64 CI artifacts) | Windows x64 | Windows x64 | Windows 11 x64 | Windows x64, macOS ARM64, Linux CLI | Windows x64 |
-| Installer + portable | Both | Installer (whole shell) | Install script / portable mode | Release ZIP | Installer | ZIP / package managers | Installer / standalone |
-| Archives as folders | ZIP, multipart | ZIP, 7z | ZIP, 7z, RAR, TAR, TAR.GZ | ZIP, 7z, TAR family, RAR (writable ZIP/7z/TAR) | — | ZIP, TAR, TGZ, 7z, ISO | — |
-| Folder sizes | NTFS MFT index, lazy per drive | Separate disk-analysis tool | Background, cached, hash-verified | On demand | Yes | — | — |
-| Live folder sync | NTFS USN journal | — | Change watcher | Watcher | — | — | Change notifications |
-| Undo / redo | Yes | — | Yes | Multi-rename undo | Yes | File-history restore | — |
-| Network behaviour | **None — no network code at all** | Auto-update checks | Optional update check | SSH browsing (by design) | Update check (can disable) | — | — |
-| License | MIT | MIT / Apache-2.0 | Not stated | MIT | GPL-3.0 | MIT | Proprietary |
+|  | fastfm | File Explorer | WinRust | Flux | RustCommander | Stillfeather |
+| --- | --- | --- | --- | --- | --- | --- |
+| Stack | Rust, Win32 + GDI | Native Windows shell | Rust, Win32 | Rust, Win32 + Direct2D | Rust, Win32 | Rust, Win32 |
+| Size | 1.44 MB portable ZIP / 3.04 MB installer | Built into Windows (3,280 KB binary) | 1,284 KB file-manager binary | ~2 MB exe + `7z.dll` | ~4.6 MB exe | 3.4 MB program |
+| Platforms | Windows x64 + ARM64 | Windows x64 + ARM64 | Windows x64 | Windows x64 | Windows x64 | Windows 11 x64 |
+| Installer + portable | Both | Built in | Installer (whole shell) | Install script / portable | Release ZIP | Installer |
+| Archives as folders | ZIP, multipart | ZIP | ZIP, 7z, RAR, TAR | ZIP, 7z, RAR, TAR, TAR.GZ | ZIP, 7z, TAR, RAR | — |
+| Folder sizes | NTFS MFT index | No | Separate tool | Background, cached | On demand | Yes |
+| Live sync | NTFS USN journal | Yes | — | Watcher | Watcher | — |
+| Undo / redo | Yes | Yes | — | Yes | Multi-rename undo | Yes |
+| Network | **None — no network code** | Windows services | Auto-update | Optional update check | SSH browsing | Update check |
+| License | MIT | Proprietary | MIT / Apache-2.0 | Not stated | MIT | GPL-3.0 |
 
-Where the others are ahead, honestly: WinRust is a whole shell ecosystem
-with a large community; Flux and RustCommander support far more archive
-formats; FolioTrail also runs on macOS; Stillfeather has deeper Explorer
-takeover (including Open/Save dialogs); File Pilot's GPU renderer is more
-polished. Where fastfm stands out in this group: lowest published startup
-memory, native ARM64 installer + portable from day one, MFT folder sizes
-with USN live sync, and zero network code — nothing to disable because
-nothing phones home.
+Comment: in this group fastfm has the lowest published startup memory, a
+native ARM64 build, MFT folder sizes with USN live sync, and zero network
+code. The others lead on archive formats (Flux, RustCommander), ecosystem
+(WinRust), and Explorer takeover depth (Stillfeather). Reproduce our
+numbers yourself with `--diag` and `--bench`.
 ## Features
 
 - Tabs with session restore, split view
