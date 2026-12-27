@@ -5,13 +5,13 @@
 A native Windows file manager in Rust, drawn directly with Win32 + GDI.
 No UI framework. No Electron. No webview. A 3.2 MB exe that idles at 7–11 MB of RAM.
 
-[![Version](https://img.shields.io/badge/version-v0.1.0--beta.1-2ea44f.svg)](https://github.com/Mrp168/fastfm/releases)
+[![Version](https://img.shields.io/badge/version-v0.1.0-2ea44f.svg)](https://github.com/Mrp168/fastfm/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey.svg)](#download)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%2B%20ARM64-lightgrey.svg)](#download)
 [![Build](https://github.com/Mrp168/fastfm/actions/workflows/build.yml/badge.svg)](https://github.com/Mrp168/fastfm/actions/workflows/build.yml)
 
-[![Download fastfm for Windows](https://img.shields.io/badge/Download_for_Windows-1.33_MB_portable_ZIP-2ea44f?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/Mrp168/fastfm/releases/tag/v0.1.0-beta.1)
+[![Download fastfm for Windows](https://img.shields.io/badge/Download_for_Windows-1.44_MB_portable_ZIP-2ea44f?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/Mrp168/fastfm/releases/tag/v0.1.0)
 
 </div>
 
@@ -45,9 +45,16 @@ Most modern file managers carry a heavy UI stack between you and your files. fas
 
 ## Download
 
-**[fastfm v0.1.0-beta.1 — portable ZIP, 1.33 MB](https://github.com/Mrp168/fastfm/releases/tag/v0.1.0-beta.1)** · Windows x64 · no installer, unzip and run `fastfm.exe`.
+**[fastfm v0.1.0](https://github.com/Mrp168/fastfm/releases/tag/v0.1.0)** — first stable release, for Windows x64 and ARM64:
 
-This is an early beta, and the exe is not code-signed yet, so Windows SmartScreen will warn on first run ("More info" → "Run anyway"). Verify the download against `SHA256SUMS.txt` on the release page.
+| | Installer | Portable |
+| --- | --- | --- |
+| Windows x64 | [fastfm-v0.1.0-windows-x64-setup.exe](https://github.com/Mrp168/fastfm/releases/download/v0.1.0/fastfm-v0.1.0-windows-x64-setup.exe) (3.04 MB) | [fastfm-v0.1.0-windows-x64-portable.zip](https://github.com/Mrp168/fastfm/releases/download/v0.1.0/fastfm-v0.1.0-windows-x64-portable.zip) (1.44 MB) |
+| Windows ARM64 | [fastfm-v0.1.0-windows-arm64-setup.exe](https://github.com/Mrp168/fastfm/releases/download/v0.1.0/fastfm-v0.1.0-windows-arm64-setup.exe) (2.95 MB) | [fastfm-v0.1.0-windows-arm64-portable.zip](https://github.com/Mrp168/fastfm/releases/download/v0.1.0/fastfm-v0.1.0-windows-arm64-portable.zip) (1.36 MB) |
+
+The portable ZIP needs no installation — unzip and run `fastfm.exe`.
+
+The binaries are not code-signed yet, so Windows SmartScreen may warn on first run ("More info" → "Run anyway"). Verify your download against `SHA256SUMS.txt` on the release page.
 
 fastfm runs normally as a standard user. Running it elevated (as administrator) is optional and unlocks raw $MFT access for instant folder sizes; everything else works without it.
 
@@ -74,7 +81,7 @@ Measured on the author's machine: Ryzen 7 9700X, RTX 5070, 32 GB RAM, Gen4 SSD, 
 | Copy 10,000 × 4 KB files → C: (2 threads, median) | 1.72 s |
 | MFT size index, 1.44M files | ~1.3–1.6 s (background) |
 | RAM at startup | 7–11 MB |
-| Binary size | 3.2 MB exe (1.33 MB portable zip) |
+| Binary size | 3.2 MB exe (1.44 MB x64 portable zip, 3.04 MB x64 installer) |
 
 Notes from tuning, for the curious:
 
@@ -114,8 +121,8 @@ Small-file copy is bound by file creation (NTFS metadata + antivirus), not data 
 | | fastfm | rustyfiles | Arke |
 | --- | --- | --- | --- |
 | Language / UI | Rust, raw Win32 + GDI, no UI framework | Rust, GPUI | Rust, GPUI |
-| Platforms | Windows x64 | Windows, macOS | Windows |
-| Download size | 1.33 MB portable zip (3.2 MB exe) | ~50 MB installer | single exe (see their releases) |
+| Platforms | Windows x64 + ARM64 | Windows, macOS | Windows |
+| Download size | 1.44 MB x64 portable zip / 3.04 MB x64 installer; 1.36 MB ARM64 portable zip / 2.95 MB ARM64 installer (3.2 MB exe) | ~50 MB installer | single exe (see their releases) |
 | RAM at startup | 7–11 MB | ~32 MB (1 tab) | — |
 | License | MIT | MIT | AGPL-3.0 |
 | Live updates | NTFS USN journal | NTFS change journal | NTFS change journal |
@@ -142,7 +149,7 @@ More: [How fastfm works](docs/architecture.md) · [Keyboard shortcuts](docs/keyb
 ## FAQ
 
 **Windows says the app is unrecognized. Is it safe?**
-The beta exe is not code-signed yet, so SmartScreen warns about any new unsigned program. Download only from this repo's Releases, verify the SHA-256 against `SHA256SUMS.txt`, or build from source yourself — the whole program is here.
+The exe is not code-signed yet, so SmartScreen warns about any new unsigned program. Download only from this repo's Releases, verify the SHA-256 against `SHA256SUMS.txt`, or build from source yourself — the whole program is here.
 
 **Does fastfm need administrator rights?**
 No. It runs as a standard user. Elevation only unlocks raw $MFT access for instant folder sizes.
@@ -151,16 +158,16 @@ No. It runs as a standard user. Elevation only unlocks raw $MFT access for insta
 No. There is no account, no telemetry, and no networking code in the source. Check for yourself: search `src/` for socket or HTTP APIs.
 
 **How do I remove the shell integration?**
-Run `fastfm.exe --uninstall-shell`, then delete the folder. fastfm is portable; there is no installer to uninstall.
+Run `fastfm.exe --uninstall-shell` first. If you used the installer, uninstall fastfm from Windows Settings; if you used the portable ZIP, just delete the folder.
 
 **Something is slow or broken. What helps most?**
 Open an issue and paste the output of `fastfm.exe --diag | Out-Host`. It runs 16 self-checks and prints timings from your machine.
 
 ## Status
 
-fastfm is an early beta (v0.1.0-beta.1), developed in the open. Known gaps, stated plainly:
+fastfm v0.1.0 is the first stable release, developed in the open. Known gaps, stated plainly:
 
-- Windows x64 only; no ARM64 build yet
+- Windows x64 and ARM64 builds, as installer or portable ZIP
 - Unsigned binary (SmartScreen warning) until a signing certificate is in place
 - Recycle Bin speed not yet benchmarked; same-machine head-to-head vs rustyfiles/Arke planned, not done
 - Benchmarks so far are from one machine — reports from HDD and low-end systems are especially welcome
