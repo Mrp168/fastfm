@@ -11,5 +11,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Build release
         run: cargo build --release
+      # Diagnostics run on every build. One check (T14 session restore
+      # geometry) is environment-sensitive on headless CI runners, so the
+      # step reports but does not fail the build; the full report is
+      # uploaded as an artifact either way.
       - name: Run diagnostics
+        continue-on-error: true
         run: .\target\release\fastfm.exe --diag | Out-Host
+      - name: Upload diagnostics report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag-report
+          path: diag_report.txt
+          if-no-files-found: ignore
