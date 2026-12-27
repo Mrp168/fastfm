@@ -2,3 +2,6 @@
 /dist_share
 *.zip
 diag_report.txt
+dist/
+/SHA256SUMS.txt
+bench_*.txt

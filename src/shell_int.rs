@@ -6,6 +6,7 @@ const WM_COPYDATA: u32 = 0x004A;
 const SW_RESTORE: i32 = 9;
 
 const HKEY_CURRENT_USER: isize = -2_147_483_647; // 0x80000001
+const KEY_READ: u32 = 0x0002_0019;
 const KEY_WRITE: u32 = 0x0002_0006;
 const REG_SZ: u32 = 1;
 
@@ -48,8 +49,40 @@ extern "system" {
         lpData: *const u8,
         cbData: u32,
     ) -> i32;
+    fn RegOpenKeyExW(
+        hKey: isize,
+        lpSubKey: *const u16,
+        ulOptions: u32,
+        samDesired: u32,
+        phkResult: *mut isize,
+    ) -> i32;
+    fn RegQueryValueExW(
+        hKey: isize,
+        lpValueName: *const u16,
+        lpReserved: *const u32,
+        lpType: *mut u32,
+        lpData: *mut u8,
+        lpcbData: *mut u32,
+    ) -> i32;
+    fn RegDeleteValueW(hKey: isize, lpValueName: *const u16) -> i32;
     fn RegDeleteTreeW(hKey: isize, lpSubKey: *const u16) -> i32;
     fn RegCloseKey(hKey: isize) -> i32;
+}
+
+fn reg_delete_value(subkey: &str, name: &str) -> Result<(), i32> {
+    let sub_w = to_wide_null(subkey);
+    let mut hkey: isize = 0;
+    let rc = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, sub_w.as_ptr(), 0, KEY_WRITE, &mut hkey) };
+    if rc == 2 {
+        return Ok(());
+    }
+    if rc != 0 {
+        return Err(rc);
+    }
+    let name_w = to_wide_null(name);
+    let rc2 = unsafe { RegDeleteValueW(hkey, name_w.as_ptr()) };
+    unsafe { RegCloseKey(hkey); }
+    if rc2 == 0 || rc2 == 2 { Ok(()) } else { Err(rc2) }
 }
 
 fn to_wide_null(s: &str) -> Vec<u16> {
@@ -212,4 +245,501 @@ mod tests {
         let (ok, detail) = run_shell_int_self_test();
         assert!(ok, "shell_int self-test failed: {detail}");
     }
+}
+
+fn reg_get_sz(subkey: &str, name: Option<&str>) -> Option<String> {
+    let sub_w = to_wide_null(subkey);
+    let mut hkey: isize = 0;
+    let rc = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, sub_w.as_ptr(), 0, KEY_READ, &mut hkey) };
+    if rc != 0 {
+        return None;
+    }
+    let name_w = name.map(to_wide_null);
+    let name_ptr = name_w.as_ref().map_or(std::ptr::null(), |v| v.as_ptr());
+    let mut ty: u32 = 0;
+    let mut cb: u32 = 0;
+    let rc1 = unsafe {
+        RegQueryValueExW(
+            hkey,
+            name_ptr,
+            std::ptr::null(),
+            &mut ty,
+            std::ptr::null_mut(),
+            &mut cb,
+        )
+    };
+    if rc1 != 0 || cb == 0 {
+        unsafe { RegCloseKey(hkey); }
+        return None;
+    }
+    let mut buf = vec![0u16; (cb as usize + 1) / 2];
+    let rc2 = unsafe {
+        RegQueryValueExW(
+            hkey,
+            name_ptr,
+            std::ptr::null(),
+            &mut ty,
+            buf.as_mut_ptr() as *mut u8,
+            &mut cb,
+        )
+    };
+    unsafe { RegCloseKey(hkey); }
+    if rc2 != 0 {
+        return None;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Some(String::from_utf16_lossy(&buf[..len]))
+}
+
+#[link(name = "shell32")]
+#[allow(non_snake_case)]
+extern "system" {
+    fn SHChangeNotify(wEventId: i32, uFlags: u32, dwItem1: *const c_void, dwItem2: *const c_void);
+}
+
+fn notify_shell_assoc_changed() {
+    const SHCNE_ASSOCCHANGED: i32 = 0x0800_0000;
+    const SHCNF_IDLIST: u32 = 0x0000;
+    unsafe {
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, std::ptr::null(), std::ptr::null());
+    }
+}
+
+const DEFAULT_FM_CMD_KEYS: [&str; 6] = [
+    r"Software\Classes\Folder\shell\open\command",
+    r"Software\Classes\Folder\shell\explore\command",
+    r"Software\Classes\Folder\shell\opennewwindow\command",
+    r"Software\Classes\Folder\shell\opennewtab\command",
+    r"Software\Classes\Directory\shell\open\command",
+    r"Software\Classes\Drive\shell\open\command",
+];
+
+const WIN_E_CLSID_BASE: &str =
+    r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}";
+const WIN_E_CMD_KEY: &str =
+    r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command";
+const WIN_E_OPEN_CMD_KEY: &str =
+    r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\open\command";
+const THIS_PC_CLSID_BASE: &str =
+    r"Software\Classes\CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
+const THIS_PC_CMD_KEYS: [&str; 3] = [
+    r"Software\Classes\CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\shell\open\command",
+    r"Software\Classes\CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\shell\explore\command",
+    r"Software\Classes\CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\shell\opennewwindow\command",
+];
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_HOOK_VALUE: &str = "fastfm_hook";
+
+pub fn is_shell_menu_installed() -> bool {
+    reg_get_sz(r"Software\Classes\Directory\shell\fastfm\command", None)
+        .map(|v| v.to_ascii_lowercase().contains("fastfm.exe"))
+        .unwrap_or(false)
+}
+
+pub fn is_default_file_manager() -> bool {
+    reg_get_sz(DEFAULT_FM_CMD_KEYS[0], None)
+        .map(|v| v.to_ascii_lowercase().contains("fastfm.exe"))
+        .unwrap_or(false)
+}
+
+/// Register fastfm as the current user's default Windows file manager (Folder, Directory, Drive, Win+E).
+/// Uses HKCU only (no admin required) and leaves HKLM untouched for instant rollback.
+pub fn install_default_file_manager(exe_path: &Path) -> Result<(), String> {
+    let exe = exe_path.to_string_lossy();
+    let open_cmd = format!("\"{exe}\" \"%1\"");
+    let win_e_cmd = format!("\"{exe}\"");
+
+    for key in DEFAULT_FM_CMD_KEYS {
+        reg_set_sz(key, None, &open_cmd)
+            .map_err(|e| format!("RegSetValue({key}) failed: {e}"))?;
+        // Empty DelegateExecute stops Explorer's COM handler from overriding our command
+        reg_set_sz(key, Some("DelegateExecute"), "")
+            .map_err(|e| format!("RegSetValue({key}\\DelegateExecute) failed: {e}"))?;
+    }
+
+    for clsid_key in [WIN_E_CMD_KEY, WIN_E_OPEN_CMD_KEY] {
+        reg_set_sz(clsid_key, None, &win_e_cmd)
+            .map_err(|e| format!("RegSetValue({clsid_key}) failed: {e}"))?;
+        reg_set_sz(clsid_key, Some("DelegateExecute"), "")
+            .map_err(|e| format!("RegSetValue({clsid_key}\\DelegateExecute) failed: {e}"))?;
+    }
+
+    let this_pc_cmd = format!("\"{exe}\" \"C:\\\\\"");
+    for key in THIS_PC_CMD_KEYS {
+        reg_set_sz(key, None, &this_pc_cmd)
+            .map_err(|e| format!("RegSetValue({key}) failed: {e}"))?;
+        reg_set_sz(key, Some("DelegateExecute"), "")
+            .map_err(|e| format!("RegSetValue({key}\\DelegateExecute) failed: {e}"))?;
+    }
+
+    let hook_cmd = format!("\"{exe}\" --win-e-hook");
+    reg_set_sz(RUN_KEY, Some(RUN_HOOK_VALUE), &hook_cmd)
+        .map_err(|e| format!("RegSetValue(Run\\{RUN_HOOK_VALUE}) failed: {e}"))?;
+    crate::win_e_hook::start_hook_daemon(exe_path);
+
+    notify_shell_assoc_changed();
+    Ok(())
+}
+
+/// Revert HKCU default file manager overrides so Windows Explorer handles folders and Win+E again.
+pub fn uninstall_default_file_manager() -> Result<(), String> {
+    crate::win_e_hook::stop_hook_daemon();
+    reg_delete_value(RUN_KEY, RUN_HOOK_VALUE)
+        .map_err(|e| format!("RegDeleteValue(Run\\{RUN_HOOK_VALUE}) failed: {e}"))?;
+    for key in DEFAULT_FM_CMD_KEYS {
+        let w = to_wide_null(key);
+        let rc = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, w.as_ptr()) };
+        if rc != 0 && rc != 2 {
+            return Err(format!("RegDeleteTree({key}) failed: {rc}"));
+        }
+    }
+    for clsid_base in [WIN_E_CLSID_BASE, THIS_PC_CLSID_BASE] {
+        let clsid_w = to_wide_null(clsid_base);
+        let rc = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, clsid_w.as_ptr()) };
+        if rc != 0 && rc != 2 {
+            return Err(format!("RegDeleteTree({clsid_base}) failed: {rc}"));
+        }
+    }
+    notify_shell_assoc_changed();
+    Ok(())
+}
+
+/// Maps browsable Windows shell namespaces (This PC, User's Files, Home/Quick Access)
+/// to real filesystem paths so fastfm handles them directly instead of bouncing to Explorer.
+pub fn resolve_shell_namespace(arg: &str) -> Option<String> {
+    let low = arg.trim().trim_matches('"').to_ascii_lowercase();
+    if low.contains("{20d04fe0-3aea-1069-a2d8-08002b30309d}") || low == "shell:mycomputerfolder" {
+        return Some("C:\\".to_string());
+    }
+    if low.contains("{59031a47-3f72-44a7-89c5-5595fe6b30ee}")
+        || low.contains("{f874310e-b6b7-47dc-bc84-b9e6b38f5903}")
+        || low.contains("{679f85cb-0220-4080-b29b-5540cc05aab6}")
+        || low == "shell:usersfilesfolder"
+    {
+        return Some(std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\".to_string()));
+    }
+    if low == "shell:desktop" {
+        if let Ok(home) = std::env::var("USERPROFILE") {
+            return Some(format!("{home}\\Desktop"));
+        }
+    }
+    if low == "shell:downloads" {
+        if let Ok(home) = std::env::var("USERPROFILE") {
+            return Some(format!("{home}\\Downloads"));
+        }
+    }
+    None
+}
+
+/// True for shell virtual namespaces (Control Panel, Recycle Bin, Network, ms-settings, etc.)
+/// that should be forwarded back to explorer.exe when fastfm is registered as default FM.
+pub fn is_windows_virtual_path(arg: &str) -> bool {
+    let s = arg.trim().trim_matches('"');
+    let low = s.to_ascii_lowercase();
+    s.starts_with("::")
+        || low.starts_with("shell:")
+        || low.starts_with("ms-settings:")
+        || low.starts_with("search-ms:")
+}
+
+pub fn forward_to_explorer(arg: &str) {
+    let _ = std::process::Command::new("explorer.exe").arg(arg).spawn();
+}
+
+
+
+
+
+pub const COPYDATA_SELECT_PATH: usize = 0x4646_4D02; // "FFM\x02"
+
+/// Parse CLI args including Windows Explorer flags like `/select,"C:\path\app.exe"`,
+/// `/select` + next arg, `/e,`, `/n,`, and drive roots (`"C:\"`).
+pub fn parse_cli_target(args: &[String]) -> (String, bool) {
+    let mut select_item = false;
+    let mut raw_target = String::new();
+
+    let mut i = 1usize;
+    while i < args.len() {
+        let a = args[i].trim();
+        if a.starts_with("--") || a == "-h" || a == "-V" {
+            i += 1;
+            continue;
+        }
+        let low = a.to_ascii_lowercase();
+        if let Some(pos) = low.find("/select") {
+            select_item = true;
+            let after = a[pos + 7..].trim_start_matches([',', '=', ' ', '\t']);
+            if !after.is_empty() {
+                raw_target = after.to_string();
+                break;
+            }
+            if i + 1 < args.len() {
+                raw_target = args[i + 1].clone();
+                break;
+            }
+        } else if low == "/e," || low == "/e" || low == "/n," || low == "/n" || low == "/root," {
+            i += 1;
+            continue;
+        } else if let Some(rest) = a
+            .strip_prefix("/e,")
+            .or_else(|| a.strip_prefix("/E,"))
+            .or_else(|| a.strip_prefix("/n,"))
+            .or_else(|| a.strip_prefix("/N,"))
+        {
+            raw_target = rest.to_string();
+            break;
+        } else {
+            raw_target = a.to_string();
+            break;
+        }
+        i += 1;
+    }
+
+    let trimmed = raw_target.trim().trim_matches('"').trim();
+    let cleaned = if trimmed.len() == 2 && trimmed.as_bytes()[1] == b':' {
+        format!("{trimmed}\\")
+    } else {
+        trimmed.to_string()
+    };
+    (cleaned, select_item)
+}
+
+/// Forward a path to an existing fastfm window, preserving whether the item should be selected.
+pub fn try_forward_to_existing_ex(path: &str, select_item: bool) -> bool {
+    if path.is_empty() {
+        return false;
+    }
+    let class_w = to_wide_null("FastFMWindowClass");
+    let hwnd = unsafe { FindWindowW(class_w.as_ptr(), std::ptr::null()) };
+    if hwnd.is_null() {
+        return false;
+    }
+
+    let wide: Vec<u16> = path.encode_utf16().collect();
+    let cds = CopyDataStruct {
+        dw_data: if select_item {
+            COPYDATA_SELECT_PATH
+        } else {
+            COPYDATA_OPEN_TAB
+        },
+        cb_data: (wide.len() * 2) as u32,
+        lp_data: wide.as_ptr() as *const c_void,
+    };
+    unsafe {
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        }
+        SetForegroundWindow(hwnd);
+        SendMessageW(hwnd, WM_COPYDATA, 0, &cds as *const CopyDataStruct as isize);
+    }
+    true
+}
+
+/// Decode WM_COPYDATA payload into (path, force_select).
+pub fn decode_copydata_request(lparam: isize) -> Option<(PathBuf, bool)> {
+    if lparam == 0 {
+        return None;
+    }
+    let cds = unsafe { &*(lparam as *const CopyDataStruct) };
+    let select_item = match cds.dw_data {
+        COPYDATA_OPEN_TAB => false,
+        COPYDATA_SELECT_PATH => true,
+        _ => return None,
+    };
+    if cds.lp_data.is_null() || cds.cb_data < 2 {
+        return None;
+    }
+    let len = (cds.cb_data as usize) / 2;
+    let slice = unsafe { std::slice::from_raw_parts(cds.lp_data as *const u16, len) };
+    let trimmed = slice
+        .iter()
+        .position(|&c| c == 0)
+        .map_or(slice, |z| &slice[..z]);
+    let s = String::from_utf16_lossy(trimmed);
+    if s.is_empty() {
+        None
+    } else {
+        Some((PathBuf::from(s), select_item))
+    }
+}
+
+#[repr(C)]
+struct ComGuid {
+    d1: u32,
+    d2: u16,
+    d3: u16,
+    d4: [u8; 8],
+}
+
+#[allow(non_snake_case, clashing_extern_declarations)]
+#[link(name = "ole32")]
+extern "system" {
+    fn CoInitializeEx(pvReserved: *mut c_void, dwCoInit: u32) -> i32;
+    fn CoUninitialize();
+    fn CoCreateInstance(
+        rclsid: *const ComGuid,
+        pUnkOuter: *mut c_void,
+        dwClsContext: u32,
+        riid: *const ComGuid,
+        ppv: *mut *mut c_void,
+    ) -> i32;
+}
+
+/// Resolve a Windows `.lnk` shortcut (via COM IShellLinkW) or filesystem symlink to its target path.
+pub fn resolve_shortcut_target(path: &Path) -> Option<PathBuf> {
+    let is_lnk = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("lnk"))
+        .unwrap_or(false);
+
+    if is_lnk {
+        const COINIT_APARTMENTTHREADED: u32 = 0x2;
+        const CLSCTX_INPROC_SERVER: u32 = 0x1;
+        const SLGP_RAWPATH: u32 = 0x4;
+
+        const CLSID_SHELL_LINK: ComGuid = ComGuid {
+            d1: 0x0002_1401,
+            d2: 0x0000,
+            d3: 0x0000,
+            d4: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
+        };
+        const IID_ISHELL_LINK_W: ComGuid = ComGuid {
+            d1: 0x0002_14F9,
+            d2: 0x0000,
+            d3: 0x0000,
+            d4: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
+        };
+        const IID_IPERSIST_FILE: ComGuid = ComGuid {
+            d1: 0x0000_010B,
+            d2: 0x0000,
+            d3: 0x0000,
+            d4: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
+        };
+
+        type QiFn = unsafe extern "system" fn(*mut c_void, *const ComGuid, *mut *mut c_void) -> i32;
+        type ReleaseFn = unsafe extern "system" fn(*mut c_void) -> u32;
+        type LoadFn = unsafe extern "system" fn(*mut c_void, *const u16, u32) -> i32;
+        type GetPathFn = unsafe extern "system" fn(*mut c_void, *mut u16, i32, *mut c_void, u32) -> i32;
+
+        unsafe {
+            let hr_init = CoInitializeEx(std::ptr::null_mut(), COINIT_APARTMENTTHREADED);
+            let did_init = hr_init >= 0;
+
+            let mut link_ptr: *mut c_void = std::ptr::null_mut();
+            let hr = CoCreateInstance(
+                &CLSID_SHELL_LINK,
+                std::ptr::null_mut(),
+                CLSCTX_INPROC_SERVER,
+                &IID_ISHELL_LINK_W,
+                &mut link_ptr,
+            );
+            let mut resolved: Option<PathBuf> = None;
+
+            if hr >= 0 && !link_ptr.is_null() {
+                let link_vt = *(link_ptr as *const *const usize);
+                let qi: QiFn = std::mem::transmute(*link_vt.add(0));
+                let link_release: ReleaseFn = std::mem::transmute(*link_vt.add(2));
+                let get_path: GetPathFn = std::mem::transmute(*link_vt.add(3));
+
+                let mut pf_ptr: *mut c_void = std::ptr::null_mut();
+                if qi(link_ptr, &IID_IPERSIST_FILE, &mut pf_ptr) >= 0 && !pf_ptr.is_null() {
+                    let pf_vt = *(pf_ptr as *const *const usize);
+                    let pf_release: ReleaseFn = std::mem::transmute(*pf_vt.add(2));
+                    let pf_load: LoadFn = std::mem::transmute(*pf_vt.add(5));
+
+                    let path_w = to_wide_null(&path.to_string_lossy());
+                    if pf_load(pf_ptr, path_w.as_ptr(), 0) >= 0 {
+                        let mut buf = vec![0u16; 4096];
+                        let mut ok = get_path(link_ptr, buf.as_mut_ptr(), buf.len() as i32, std::ptr::null_mut(), 0) >= 0
+                            && buf[0] != 0;
+                        if !ok {
+                            ok = get_path(link_ptr, buf.as_mut_ptr(), buf.len() as i32, std::ptr::null_mut(), SLGP_RAWPATH) >= 0
+                                && buf[0] != 0;
+                        }
+                        if ok {
+                            let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+                            let raw = String::from_utf16_lossy(&buf[..len]);
+                            if !raw.is_empty() {
+                                resolved = Some(PathBuf::from(raw));
+                            }
+                        }
+                    }
+                    pf_release(pf_ptr);
+                }
+                link_release(link_ptr);
+            }
+
+            if did_init {
+                CoUninitialize();
+            }
+            if resolved.is_some() {
+                return resolved;
+            }
+        }
+    }
+
+    if let Ok(target) = std::fs::read_link(path) {
+        if target.is_absolute() {
+            return Some(target);
+        }
+        if let Some(parent) = path.parent() {
+            return Some(parent.join(target));
+        }
+        return Some(target);
+    }
+
+    None
+}
+
+#[repr(C)]
+struct PropShellExecuteInfoW {
+    cb_size: u32,
+    f_mask: u32,
+    hwnd: *mut c_void,
+    lp_verb: *const u16,
+    lp_file: *const u16,
+    lp_parameters: *const u16,
+    lp_directory: *const u16,
+    n_show: i32,
+    h_inst_app: *mut c_void,
+    lp_id_list: *mut c_void,
+    lp_class: *const u16,
+    hkey_class: *mut c_void,
+    dw_hot_key: u32,
+    h_icon_or_monitor: *mut c_void,
+    h_process: *mut c_void,
+}
+
+#[allow(non_snake_case, clashing_extern_declarations)]
+#[link(name = "shell32")]
+extern "system" {
+    fn ShellExecuteExW(pExecInfo: *mut PropShellExecuteInfoW) -> i32;
+}
+
+/// Open the native Windows Properties dialog for any file, folder, shortcut, or drive.
+pub fn show_properties_dialog(hwnd: *mut c_void, path: &Path) -> bool {
+    const SEE_MASK_INVOKEIDLIST: u32 = 0x0000_000C;
+    const SW_SHOW: i32 = 5;
+
+    let verb_w = to_wide_null("properties");
+    let file_w = to_wide_null(&path.to_string_lossy());
+    let mut sei = PropShellExecuteInfoW {
+        cb_size: std::mem::size_of::<PropShellExecuteInfoW>() as u32,
+        f_mask: SEE_MASK_INVOKEIDLIST,
+        hwnd,
+        lp_verb: verb_w.as_ptr(),
+        lp_file: file_w.as_ptr(),
+        lp_parameters: std::ptr::null(),
+        lp_directory: std::ptr::null(),
+        n_show: SW_SHOW,
+        h_inst_app: std::ptr::null_mut(),
+        lp_id_list: std::ptr::null_mut(),
+        lp_class: std::ptr::null(),
+        hkey_class: std::ptr::null_mut(),
+        dw_hot_key: 0,
+        h_icon_or_monitor: std::ptr::null_mut(),
+        h_process: std::ptr::null_mut(),
+    };
+    unsafe { ShellExecuteExW(&mut sei) != 0 }
 }

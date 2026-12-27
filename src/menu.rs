@@ -32,6 +32,9 @@ const CMD_COMPRESS_ZIP: u32 = 116;
 const CMD_COMPRESS_ZIP_STORE: u32 = 117;
 const CMD_SHELF_ADD: u32 = 118;
 const CMD_TOGGLE_SHELF: u32 = 119;
+const CMD_SETTINGS: u32 = 120;
+const CMD_OPEN_FILE_LOCATION: u32 = 121;
+const CMD_PROPERTIES: u32 = 122;
 const CMD_THEME_BASE: u32 = 200;
 
 #[link(name = "user32")]
@@ -56,6 +59,7 @@ pub struct MenuContext<'a> {
     pub sel_count: usize,
     pub single_is_dir: bool,
     pub single_is_zip: bool,
+    pub single_is_link: bool,
     pub has_clipboard_files: bool,
     pub show_sidebar: bool,
     pub active_theme: &'a str,
@@ -65,6 +69,8 @@ pub enum FastMenuAction {
     None,
     Open,
     OpenInNewTab,
+    OpenFileLocation,
+    Properties,
     ExtractZip,
     CompressZip,
     CompressZipStore,
@@ -81,6 +87,7 @@ pub enum FastMenuAction {
     Refresh,
     ToggleSidebar,
     SetTheme(String),
+    OpenSettings,
     OpenConfig,
     ReloadConfig,
     OpenWindowsMenu,
@@ -137,6 +144,9 @@ pub fn show_fast_menu(
         } else if !ctx.on_background && ctx.sel_count > 0 {
             if ctx.sel_count == 1 {
                 add_item(hmenu, CMD_OPEN, "Open\tEnter", true);
+                if ctx.single_is_link {
+                    add_item(hmenu, CMD_OPEN_FILE_LOCATION, "Open File Location", true);
+                }
                 if ctx.single_is_dir || ctx.single_is_zip {
                     add_item(hmenu, CMD_OPEN_NEW_TAB, "Open in New Tab", true);
                 }
@@ -159,6 +169,7 @@ pub fn show_fast_menu(
             add_item(hmenu, CMD_RECYCLE, "Delete (Recycle Bin)\tDel", true);
             add_item(hmenu, CMD_PERM_DELETE, "Delete Permanently\tShift+Del", true);
             add_sep(hmenu);
+            add_item(hmenu, CMD_PROPERTIES, "Properties\tAlt+Enter", true);
             add_item(hmenu, CMD_WINDOWS_MENU, "Windows Shell Menu...\tShift+Right-Click", true);
         } else {
             add_item(hmenu, CMD_PASTE, "Paste\tCtrl+V", ctx.has_clipboard_files);
@@ -177,7 +188,9 @@ pub fn show_fast_menu(
             );
             add_item(hmenu, CMD_TOGGLE_SHELF, "Toggle Drop Shelf\tCtrl+Shift+B", true);
             append_theme_submenu(hmenu, ctx.active_theme);
+            add_item(hmenu, CMD_SETTINGS, "Settings...\tCtrl+,", true);
             add_sep(hmenu);
+            add_item(hmenu, CMD_PROPERTIES, "Properties\tAlt+Enter", true);
             add_item(hmenu, CMD_WINDOWS_MENU, "Windows Shell Menu...\tShift+Right-Click", true);
         }
 
@@ -204,6 +217,8 @@ pub fn show_fast_menu(
         match cmd {
             CMD_OPEN => FastMenuAction::Open,
             CMD_OPEN_NEW_TAB => FastMenuAction::OpenInNewTab,
+            CMD_OPEN_FILE_LOCATION => FastMenuAction::OpenFileLocation,
+            CMD_PROPERTIES => FastMenuAction::Properties,
             CMD_EXTRACT_ZIP => FastMenuAction::ExtractZip,
             CMD_COMPRESS_ZIP => FastMenuAction::CompressZip,
             CMD_COMPRESS_ZIP_STORE => FastMenuAction::CompressZipStore,
@@ -219,6 +234,7 @@ pub fn show_fast_menu(
             CMD_NEW_FOLDER => FastMenuAction::NewFolder,
             CMD_REFRESH => FastMenuAction::Refresh,
             CMD_TOGGLE_SIDEBAR => FastMenuAction::ToggleSidebar,
+            CMD_SETTINGS => FastMenuAction::OpenSettings,
             CMD_OPEN_CONFIG => FastMenuAction::OpenConfig,
             CMD_RELOAD_CONFIG => FastMenuAction::ReloadConfig,
             CMD_WINDOWS_MENU => FastMenuAction::OpenWindowsMenu,
@@ -247,12 +263,15 @@ unsafe fn append_theme_submenu(parent: *mut c_void, active_theme: &str) {
         AppendMenuW(sub, flags, (CMD_THEME_BASE + i as u32) as usize, w.as_ptr());
     }
     add_sep(sub);
+    add_item(sub, CMD_SETTINGS, "Settings...\tCtrl+,", true);
     add_item(sub, CMD_OPEN_CONFIG, "Edit config.toml...", true);
     add_item(sub, CMD_RELOAD_CONFIG, "Reload config.toml", true);
 
     let title = wide("Theme\tCtrl+Shift+T");
     AppendMenuW(parent, MF_POPUP, sub as usize, title.as_ptr());
 }
+
+
 
 
 

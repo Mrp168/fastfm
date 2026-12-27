@@ -1,0 +1,31 @@
+1 ICON "fastfm.ico"
+1 24 "fastfm.manifest"
+
+1 VERSIONINFO
+FILEVERSION     0,1,0,0
+PRODUCTVERSION  0,1,0,0
+FILEFLAGSMASK   0x3fL
+FILEFLAGS       0x2L
+FILEOS          0x40004L
+FILETYPE        0x1L
+FILESUBTYPE     0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName",      "fastfm"
+            VALUE "FileDescription",  "fastfm - Native Win32/GDI File Manager"
+            VALUE "FileVersion",      "0.1.0-beta.1"
+            VALUE "InternalName",     "fastfm"
+            VALUE "LegalCopyright",   "MIT License"
+            VALUE "OriginalFilename", "fastfm.exe"
+            VALUE "ProductName",      "fastfm"
+            VALUE "ProductVersion",   "0.1.0-beta.1"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

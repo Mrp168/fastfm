@@ -94,6 +94,12 @@ extern "system" {
     ) -> i32;
     fn GetLogicalDrives() -> u32;
     fn GetDriveTypeW(lpRootPathName: *const u16) -> u32;
+    fn GetCurrentProcess() -> *mut c_void;
+    fn SetProcessWorkingSetSize(
+        hProcess: *mut c_void,
+        dwMinimumWorkingSetSize: usize,
+        dwMaximumWorkingSetSize: usize,
+    ) -> i32;
 }
 
 #[link(name = "ntdll")]
@@ -1027,7 +1033,7 @@ fn build_volume_mft_tree(letter: char) -> Option<VolumeDirTree> {
     let mut file_sizes: Vec<u64> = vec![0; total_records];
     let mut primary_parent: Vec<u32> = vec![NO_PARENT; total_records];
     let mut frn_flags: Vec<u8> = vec![0; total_records]; // bit0=in_use, bit1=dir, bit2=reparse, bit3=dos_name, bit4=win32_name
-    let mut dir_name_spans: Vec<(u32, u16)> = vec![(0, 0); total_records];
+    let mut dir_name_entries: Vec<(u32, u32, u16)> = Vec::with_capacity((total_records / 10).max(256));
     let mut raw_dir_names: Vec<u8> = Vec::with_capacity((total_records / 8).max(4096) * 14);
     let mut extra_file_parents: Vec<(u32, u32)> = Vec::new();
     let mut utf8_tmp = String::with_capacity(260);
@@ -1037,10 +1043,10 @@ fn build_volume_mft_tree(letter: char) -> Option<VolumeDirTree> {
     unsafe impl Send for SendHandle {}
 
     let chunk_align = rec_size.max(sector_size);
-    let chunk_cap = ((8 * 1024 * 1024) / chunk_align).max(1) * chunk_align;
-    let (data_tx, data_rx) = mpsc::sync_channel::<(Vec<u8>, usize, usize)>(2);
-    let (free_tx, free_rx) = mpsc::sync_channel::<Vec<u8>>(3);
-    for _ in 0..3 {
+    let chunk_cap = ((4 * 1024 * 1024) / chunk_align).max(1) * chunk_align;
+    let (data_tx, data_rx) = mpsc::sync_channel::<(Vec<u8>, usize, usize)>(1);
+    let (free_tx, free_rx) = mpsc::sync_channel::<Vec<u8>>(2);
+    for _ in 0..2 {
         let _ = free_tx.send(vec![0u8; chunk_cap]);
     }
 
@@ -1186,7 +1192,7 @@ fn build_volume_mft_tree(letter: char) -> Option<VolumeDirTree> {
                                         if nb.len() <= u16::MAX as usize {
                                             let span_off = raw_dir_names.len() as u32;
                                             raw_dir_names.extend_from_slice(nb);
-                                            dir_name_spans[target] = (span_off, nb.len() as u16);
+                                            dir_name_entries.push((target as u32, span_off, nb.len() as u16));
                                             if ns != 2 {
                                                 frn_flags[target] |= 16;
                                             } else {
@@ -1236,18 +1242,25 @@ fn build_volume_mft_tree(letter: char) -> Option<VolumeDirTree> {
 
     // Build dense directory table (dir_idx 0 = NTFS root FRN 5)
     let mut frn_to_dir: Vec<u32> = vec![NO_PARENT; total_records];
-    let mut dir_frns: Vec<u32> = Vec::with_capacity((total_records / 10).max(256));
+    let mut dir_frns: Vec<u32> = Vec::with_capacity(dir_name_entries.len().max(256));
+    let mut dir_spans: Vec<(u32, u16)> = Vec::with_capacity(dir_name_entries.len().max(256));
     frn_to_dir[NTFS_ROOT_FRN] = 0;
     dir_frns.push(NTFS_ROOT_FRN as u32);
+    dir_spans.push((0, 0));
 
-    for frn in 0..total_records {
-        if frn == NTFS_ROOT_FRN {
+    for (frn_u32, span_off, span_len) in dir_name_entries {
+        let frn = frn_u32 as usize;
+        if frn == NTFS_ROOT_FRN || span_len == 0 || (frn_flags[frn] & 3) != 3 {
             continue;
         }
-        if (frn_flags[frn] & 3) == 3 && dir_name_spans[frn].1 > 0 {
+        let existing = frn_to_dir[frn];
+        if existing != NO_PARENT {
+            dir_spans[existing as usize] = (span_off, span_len);
+        } else {
             let idx = dir_frns.len() as u32;
             frn_to_dir[frn] = idx;
-            dir_frns.push(frn as u32);
+            dir_frns.push(frn_u32);
+            dir_spans.push((span_off, span_len));
         }
     }
 
@@ -1301,6 +1314,11 @@ fn build_volume_mft_tree(letter: char) -> Option<VolumeDirTree> {
         }
     }
 
+    // Free per-FRN temporary arrays early to minimize peak RAM
+    drop(file_sizes);
+    drop(primary_parent);
+    drop(frn_to_dir);
+
     // Zero reparse-point directories to match dirsize.rs / Explorer junction behavior
     for (d_idx, &frn) in dir_frns.iter().enumerate().skip(1) {
         if (frn_flags[frn as usize] & 4) != 0 {
@@ -1332,13 +1350,17 @@ fn build_volume_mft_tree(letter: char) -> Option<VolumeDirTree> {
         }
     }
 
+    drop(dir_frns);
+    drop(frn_flags);
+    drop(in_degree);
+
     // Compact into minimal resident VolumeDirTree
     let mut names: Vec<u8> = Vec::with_capacity(raw_dir_names.len().min(dir_count * 16));
     let mut nodes: Vec<DirNode> = Vec::with_capacity(dir_count);
     let mut children: Vec<(u32, u32)> = Vec::with_capacity(dir_count);
 
-    for (d_idx, &frn) in dir_frns.iter().enumerate() {
-        let (raw_off, raw_len) = dir_name_spans[frn as usize];
+    for d_idx in 0..dir_count {
+        let (raw_off, raw_len) = dir_spans[d_idx];
         let name_off = names.len() as u32;
         if d_idx > 0 && raw_len > 0 {
             let s = raw_off as usize;
@@ -1374,6 +1396,15 @@ fn build_volume_mft_tree(letter: char) -> Option<VolumeDirTree> {
         nodes,
         children,
     };
+    drop(dir_spans);
+    drop(raw_dir_names);
+    drop(dir_bytes);
+    drop(dir_parent);
+    if dir_count >= 10_000 {
+        unsafe {
+            let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+        }
+    }
     println!(
         "[mft  ] {}:\\ size index | {:>7} dirs ({:>7} files) in {:>6.1} ms | {:.1} MB",
         letter,
@@ -1684,5 +1715,7 @@ pub fn run_scoped_cache_self_test() -> (bool, String) {
     );
     (scope_ok && root_ok, detail)
 }
+
+
 
 

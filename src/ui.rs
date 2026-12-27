@@ -193,7 +193,13 @@ const TOP_BAR_H: f32 = 44.0;
 const HEADER_H: f32 = 28.0;
 const STATUS_H: f32 = 26.0;
 const SHELF_H: f32 = 42.0;
-const ROW_H: f32 = 28.0;
+static LIVE_ROW_H: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(28);
+static LIVE_FONT_SIZE_TENTHS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(135);
+
+#[inline]
+fn live_row_h() -> f32 {
+    (LIVE_ROW_H.load(Ordering::Relaxed) as f32).clamp(22.0, 40.0)
+}
 const SIDEBAR_W: f32 = 204.0;
 const SIDEBAR_SEC_H: f32 = 26.0;
 const SIDEBAR_QUICK_H: f32 = 28.0;
@@ -275,6 +281,7 @@ fn u8_to_sort_key(v: u8) -> SortKey {
 const FILTER_BOX_W: f32 = 190.0;
 const PC_BTN_W: f32 = 72.0;
 const SPLIT_BTN_W: f32 = 58.0;
+const SETTINGS_BTN_W: f32 = 30.0;
 const PANE_PATH_H: f32 = 24.0;
 const SEARCH_ROW_H: f32 = 38.0;
 const VK_F3: u16 = 0x72;
@@ -1047,6 +1054,7 @@ enum ToolbarHover {
     Breadcrumb(usize),
     PcSearch,
     Split,
+    Settings,
 }
 
 #[derive(Clone, Copy)]
@@ -1250,7 +1258,12 @@ impl GdiRenderer {
 
     unsafe fn apply_config(&mut self, cfg: &AppConfig, dpi: f32) {
         self.rebuild_brushes(cfg.colors);
-        if self.font_ui_face != cfg.font_ui || self.font_mono_face != cfg.font_mono {
+        let new_tenths = (cfg.font_size * 10.0).round() as u32;
+        let old_tenths = LIVE_FONT_SIZE_TENTHS.swap(new_tenths, Ordering::Relaxed);
+        if self.font_ui_face != cfg.font_ui
+            || self.font_mono_face != cfg.font_mono
+            || old_tenths != new_tenths
+        {
             self.font_ui_face = cfg.font_ui.clone();
             self.font_mono_face = cfg.font_mono.clone();
             self.font_dpi = 0.0;
@@ -1296,11 +1309,13 @@ impl GdiRenderer {
                 DeleteObject(f);
             }
         }
-        self.font_ui = Self::make_font(&self.font_ui_face, 14.0, dpi, FW_NORMAL);
-        self.font_header = Self::make_font(&self.font_ui_face, 12.0, dpi, FW_SEMIBOLD);
-        self.font_mono = Self::make_font(&self.font_mono_face, 12.5, dpi, FW_NORMAL);
-        self.font_status = Self::make_font(&self.font_ui_face, 12.5, dpi, FW_NORMAL);
-        self.font_small = Self::make_font(&self.font_ui_face, 11.0, dpi, FW_NORMAL);
+        let base_fs = (LIVE_FONT_SIZE_TENTHS.load(Ordering::Relaxed) as f32 / 10.0).clamp(10.0, 18.0);
+        let fs_scale = base_fs / 13.5;
+        self.font_ui = Self::make_font(&self.font_ui_face, (14.0 * fs_scale).clamp(10.0, 22.0), dpi, FW_NORMAL);
+        self.font_header = Self::make_font(&self.font_ui_face, (12.0 * fs_scale).clamp(9.5, 19.0), dpi, FW_SEMIBOLD);
+        self.font_mono = Self::make_font(&self.font_mono_face, (12.5 * fs_scale).clamp(9.5, 20.0), dpi, FW_NORMAL);
+        self.font_status = Self::make_font(&self.font_ui_face, (12.5 * fs_scale).clamp(9.5, 19.0), dpi, FW_NORMAL);
+        self.font_small = Self::make_font(&self.font_ui_face, (11.0 * fs_scale).clamp(9.0, 17.0), dpi, FW_NORMAL);
         self.font_icon = Self::make_font("Segoe Fluent Icons", 13.5, dpi, FW_NORMAL);
         self.font_icon_sm = Self::make_font("Segoe Fluent Icons", 10.5, dpi, FW_NORMAL);
         self.font_dpi = dpi;
@@ -1548,8 +1563,20 @@ impl AppState {
     }
 
     #[inline]
+    fn status_height(&self) -> f32 {
+        if self.config.show_statusbar
+            || matches!(self.focus, FocusMode::ConfirmPermDelete { .. })
+            || self.ops.progress().is_active()
+        {
+            STATUS_H
+        } else {
+            0.0
+        }
+    }
+
+    #[inline]
     fn list_bottom(&self) -> f32 {
-        (self.dip_h() - STATUS_H - self.shelf_height()).max(self.list_top())
+        (self.dip_h() - self.status_height() - self.shelf_height()).max(self.list_top())
     }
 
     fn arm_mouse_leave(&mut self) {
@@ -1632,7 +1659,7 @@ impl AppState {
         let mut moved = false;
 
         let step_tab = |t: &mut Tab, moved: &mut bool, still_moving: &mut bool| {
-            let max_s = (t.listing.view.len() as f32 * ROW_H - list_h).max(0.0);
+            let max_s = (t.listing.view.len() as f32 * live_row_h() - list_h).max(0.0);
             t.scroll_target_px = t.scroll_target_px.clamp(0.0, max_s);
             let diff = t.scroll_target_px - t.scroll_px;
             if diff.abs() <= 0.35 {
@@ -1768,7 +1795,7 @@ impl AppState {
             return None;
         }
         let w = self.dip_w();
-        let sy2 = (self.dip_h() - STATUS_H).max(self.body_top());
+        let sy2 = (self.dip_h() - self.status_height()).max(self.body_top());
         let sy1 = (sy2 - SHELF_H).max(self.body_top());
         let by1 = sy1 + 8.0;
         let by2 = (sy2 - 8.0).max(by1 + 16.0);
@@ -2089,20 +2116,25 @@ impl AppState {
         let list_bot = self.list_bottom();
         let pane_right = mq_ref.pane_right;
         let cur_y = mq_ref.cur_y;
+        let moved = (mq_ref.cur_x - mq_ref.start_x).abs() >= 4.0
+            || (mq_ref.cur_y - mq_ref.start_y).abs() >= 4.0;
         if allow_scroll {
-            if cur_y >= list_top && cur_y <= list_bot {
+            let edge = 24.0_f32.min(((list_bot - list_top) * 0.2).max(0.0));
+            let scroll_top = list_top + edge;
+            let scroll_bot = list_bot - edge;
+            if !moved || (cur_y >= scroll_top && cur_y <= scroll_bot) {
                 return;
             }
             self.set_active_pane(pane_right);
             let old_scroll = self.tab().scroll_px;
-            if cur_y < list_top {
-                let step = ((list_top - cur_y).clamp(4.0, 160.0) * 0.25).clamp(4.0, ROW_H * 1.5);
+            if cur_y < scroll_top {
+                let step = ((scroll_top - cur_y) * 0.30).clamp(3.0, live_row_h() * 1.6);
                 let v = (old_scroll - step).max(0.0);
                 let t = self.tab_mut();
                 t.scroll_px = v;
                 t.scroll_target_px = v;
             } else {
-                let step = ((cur_y - list_bot).clamp(4.0, 160.0) * 0.25).clamp(4.0, ROW_H * 1.5);
+                let step = ((cur_y - scroll_bot) * 0.30).clamp(3.0, live_row_h() * 1.6);
                 let max_s = self.max_scroll();
                 let v = (old_scroll + step).min(max_s);
                 let t = self.tab_mut();
@@ -2156,8 +2188,8 @@ impl AppState {
                 t.sel.anchor = None;
             }
             if touches_rows && len > 0 && max_vy >= 0.0 {
-                let r0 = (min_vy.max(0.0) / ROW_H).floor() as usize;
-                let r1 = (max_vy.max(0.0) / ROW_H).floor() as usize;
+                let r0 = (min_vy.max(0.0) / live_row_h()).floor() as usize;
+                let r1 = (max_vy.max(0.0) / live_row_h()).floor() as usize;
                 if r0 < len {
                     let hi = r1.min(len - 1);
                     if additive {
@@ -2447,11 +2479,11 @@ impl AppState {
     }
 
     fn list_height(&self) -> f32 {
-        (self.list_bottom() - self.list_top()).max(ROW_H)
+        (self.list_bottom() - self.list_top()).max(live_row_h())
     }
 
     fn max_scroll_for(&self, t: &Tab) -> f32 {
-        let content_h = t.listing.view.len() as f32 * ROW_H;
+        let content_h = t.listing.view.len() as f32 * live_row_h();
         (content_h - self.list_height()).max(0.0)
     }
 
@@ -2461,12 +2493,12 @@ impl AppState {
 
     fn clamp_scroll(&mut self) {
         let list_h = self.list_height();
-        let max_l = (self.tabs[self.active_tab].listing.view.len() as f32 * ROW_H - list_h).max(0.0);
+        let max_l = (self.tabs[self.active_tab].listing.view.len() as f32 * live_row_h() - list_h).max(0.0);
         self.tabs[self.active_tab].scroll_px = self.tabs[self.active_tab].scroll_px.clamp(0.0, max_l);
         self.tabs[self.active_tab].scroll_target_px =
             self.tabs[self.active_tab].scroll_target_px.clamp(0.0, max_l);
         if let Some(rt) = &mut self.right_tab {
-            let max_r = (rt.listing.view.len() as f32 * ROW_H - list_h).max(0.0);
+            let max_r = (rt.listing.view.len() as f32 * live_row_h() - list_h).max(0.0);
             rt.scroll_px = rt.scroll_px.clamp(0.0, max_r);
             rt.scroll_target_px = rt.scroll_target_px.clamp(0.0, max_r);
         }
@@ -2478,22 +2510,33 @@ impl AppState {
         (avail / n).clamp(96.0, 200.0)
     }
 
-    fn split_btn_rect_dip(&self) -> (f32, f32, f32, f32) {
+    fn settings_btn_rect_dip(&self) -> (f32, f32, f32, f32) {
         let top = self.toolbar_top();
         let w = self.dip_w();
         (
-            (w - SPLIT_BTN_W - 10.0).max(NAV_AREA_W + 250.0),
+            (w - SETTINGS_BTN_W - 10.0).max(NAV_AREA_W + 286.0),
             top + 6.0,
             w - 10.0,
             top + TOP_BAR_H - 6.0,
         )
     }
 
+    fn split_btn_rect_dip(&self) -> (f32, f32, f32, f32) {
+        let top = self.toolbar_top();
+        let right = (self.dip_w() - SETTINGS_BTN_W - 16.0).max(NAV_AREA_W + 250.0);
+        (
+            (right - SPLIT_BTN_W).max(NAV_AREA_W + 210.0),
+            top + 6.0,
+            right,
+            top + TOP_BAR_H - 6.0,
+        )
+    }
+
     fn pc_btn_rect_dip(&self) -> (f32, f32, f32, f32) {
         let top = self.toolbar_top();
-        let right = (self.dip_w() - SPLIT_BTN_W - 16.0).max(NAV_AREA_W + 200.0);
+        let right = (self.dip_w() - SPLIT_BTN_W - SETTINGS_BTN_W - 22.0).max(NAV_AREA_W + 180.0);
         (
-            (right - PC_BTN_W).max(NAV_AREA_W + 160.0),
+            (right - PC_BTN_W).max(NAV_AREA_W + 140.0),
             top + 6.0,
             right,
             top + TOP_BAR_H - 6.0,
@@ -2502,16 +2545,17 @@ impl AppState {
 
     fn addr_rect_dip(&self) -> (f32, f32, f32, f32) {
         let top = self.toolbar_top();
-        let right =
-            (self.dip_w() - FILTER_BOX_W - PC_BTN_W - SPLIT_BTN_W - 32.0).max(NAV_AREA_W + 120.0);
+        let right = (self.dip_w() - FILTER_BOX_W - PC_BTN_W - SPLIT_BTN_W - SETTINGS_BTN_W - 38.0)
+            .max(NAV_AREA_W + 100.0);
         (NAV_AREA_W, top + 6.0, right, top + TOP_BAR_H - 6.0)
     }
 
     fn filter_rect_dip(&self) -> (f32, f32, f32, f32) {
         let top = self.toolbar_top();
-        let right = (self.dip_w() - PC_BTN_W - SPLIT_BTN_W - 22.0).max(NAV_AREA_W + 150.0);
+        let right =
+            (self.dip_w() - PC_BTN_W - SPLIT_BTN_W - SETTINGS_BTN_W - 28.0).max(NAV_AREA_W + 130.0);
         (
-            (right - FILTER_BOX_W).max(NAV_AREA_W + 130.0),
+            (right - FILTER_BOX_W).max(NAV_AREA_W + 110.0),
             top + 6.0,
             right,
             top + TOP_BAR_H - 6.0,
@@ -2779,7 +2823,7 @@ impl AppState {
         }
         let list_top = self.list_top();
         let list_h = self.list_height();
-        let total_h = t.listing.view.len() as f32 * ROW_H;
+        let total_h = t.listing.view.len() as f32 * live_row_h();
         let thumb_h = ((list_h / total_h) * list_h).clamp(26.0, list_h);
         let ratio = t.scroll_px / max_s;
         let thumb_y = list_top + ratio * (list_h - thumb_h);
@@ -2987,7 +3031,7 @@ impl AppState {
                     return None;
                 }
                 if y >= list_top {
-                    let row = ((y - list_top + t.scroll_px) / ROW_H).floor() as usize;
+                    let row = ((y - list_top + t.scroll_px) / live_row_h()).floor() as usize;
                     if let Some(&idx) = t.listing.view.get(row) {
                         if t.listing.is_dir(idx) {
                             let name = String::from_utf16_lossy(t.listing.name_of(idx));
@@ -3192,9 +3236,89 @@ impl AppState {
         self.invalidate();
     }
 
+    fn navigate_and_select(&mut self, target: PathBuf, new_tab: bool) {
+        let (dir, sel_name) = if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
+            let name = target.file_name().map(|n| n.to_string_lossy().into_owned());
+            (parent.to_path_buf(), name)
+        } else {
+            (target, None)
+        };
+        if !dir.is_dir() {
+            self.last_error = Some(format!("Location not found: {}", dir.display()));
+            self.refresh_status_text();
+            self.invalidate();
+            return;
+        }
+        self.pending_select_name = sel_name;
+        self.status_flash = None;
+        self.last_error = None;
+        if new_tab {
+            self.open_new_tab(dir);
+        } else {
+            self.navigate(dir, true);
+        }
+    }
+
+    fn open_file_location(&mut self) {
+        let paths = self.selected_paths();
+        let Some(first) = paths.into_iter().next() else {
+            return;
+        };
+        if let Some(target) = crate::shell_int::resolve_shortcut_target(&first) {
+            self.navigate_and_select(target, false);
+        } else {
+            self.status_flash = Some("Could not resolve shortcut target".into());
+            self.refresh_status_text();
+            self.invalidate();
+        }
+    }
+
+    fn open_properties(&mut self, on_background: bool) {
+        let target = if on_background {
+            self.tab().dir.clone()
+        } else {
+            self.selected_paths()
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| self.tab().dir.clone())
+        };
+        if !crate::shell_int::show_properties_dialog(self.hwnd.0, &target) {
+            self.last_error = Some(format!("Cannot open Properties for {}", target.display()));
+            self.refresh_status_text();
+            self.invalidate();
+        }
+    }
+
+    fn open_settings_window(&mut self) {
+        self.config.show_sidebar = self.show_sidebar;
+        crate::settings_ui::open_settings_window(self.hwnd, &self.config);
+    }
+
+    fn apply_settings_reload(&mut self) {
+        let prev_hidden = self.config.show_hidden;
+        let prev_mft = self.config.enable_mft_sizes;
+        self.config = AppConfig::load();
+        self.show_sidebar = self.config.show_sidebar;
+        LIVE_ROW_H.store(self.config.row_height.round() as u32, Ordering::Relaxed);
+        crate::model::set_show_hidden(self.config.show_hidden);
+        crate::ops::set_configured_copy_threads(self.config.copy_threads);
+        unsafe {
+            self.gdi.apply_config(&self.config, self.dpi);
+            apply_dwm_theme(self.hwnd, &self.config);
+        }
+        self.clamp_scroll();
+        if self.config.show_hidden != prev_hidden || self.config.enable_mft_sizes != prev_mft {
+            self.refresh(true);
+            self.refresh_inactive_pane();
+        }
+        self.refresh_status_text();
+        self.invalidate();
+    }
+
     fn reload_config_file(&mut self) {
         self.config = AppConfig::load();
         self.show_sidebar = self.config.show_sidebar;
+        crate::ops::set_configured_copy_threads(self.config.copy_threads);
         unsafe {
             self.gdi.apply_config(&self.config, self.dpi);
             apply_dwm_theme(self.hwnd, &self.config);
@@ -3615,7 +3739,9 @@ impl AppState {
                     } else if !self.first_window_logged && self.deferred_initial_dir_sizes.is_none() {
                         self.deferred_initial_dir_sizes = Some((res.tab_id, res.gen, dir_jobs));
                     } else {
-                        self.dir_sizes.request_sizes(res.tab_id, res.gen, dir_jobs);
+                        if self.config.enable_mft_sizes {
+                            self.dir_sizes.request_sizes(res.tab_id, res.gen, dir_jobs);
+                        }
                     }
 
                     if need_scroll_to_cursor && is_active_slot {
@@ -3904,6 +4030,16 @@ impl AppState {
         if targets.is_empty() {
             return;
         }
+        if !self.config.confirm_delete {
+            if self.ops.start_perm_delete(targets) {
+                self.status_flash = None;
+                self.last_error = None;
+                self.start_op_timer();
+            }
+            self.refresh_status_text();
+            self.invalidate();
+            return;
+        }
         self.focus = FocusMode::ConfirmPermDelete { targets };
         self.refresh_status_text();
         self.invalidate();
@@ -4167,8 +4303,8 @@ impl AppState {
         let view_h = self.list_height();
         let tab = self.tab_mut();
         if let Some(cur) = tab.sel.cursor {
-            let row_top = cur as f32 * ROW_H;
-            let row_bot = row_top + ROW_H;
+            let row_top = cur as f32 * live_row_h();
+            let row_bot = row_top + live_row_h();
             if row_top < tab.scroll_px {
                 tab.scroll_px = row_top;
                 tab.scroll_target_px = row_top;
@@ -4394,7 +4530,7 @@ impl AppState {
         let body_top = self.body_top();
         let pane_hdr_top = self.pane_header_top();
         let list_top = self.list_top();
-        let status_top = (h - STATUS_H).max(list_top);
+        let status_top = (h - self.status_height()).max(list_top);
         let list_bot = self.list_bottom().max(list_top);
         let shelf_layout = self.shelf_layout_dip();
         let shelf_can_write = !self.tab().is_zip && !self.shelf_items.is_empty();
@@ -4412,6 +4548,7 @@ impl AppState {
         let (fl, ft, fr, fb) = self.filter_rect_dip();
         let (pl, pt, pr, pb) = self.pc_btn_rect_dip();
         let (sl, st, sr, sb) = self.split_btn_rect_dip();
+        let (gl, gt, gr, gb) = self.settings_btn_rect_dip();
         let search_card = self.search_card_rect_dip();
         let tab_w = self.tab_width();
 
@@ -4832,6 +4969,24 @@ impl AppState {
             let mut sp_lbl = [0u16; 8];
             let sp_len = write_ascii_u16(&mut sp_lbl, b"Split");
             draw_text(dc, &sp_lbl[..sp_len], sx1, sy1, sx2, sy2, DT_BASE | DT_CENTER);
+
+            // Settings gear button (Ctrl+,)
+            let (gx1, gy1, gx2, gy2) = (
+                s_px(gl, scale),
+                s_px(gt, scale),
+                s_px(gr, scale),
+                s_px(gb, scale),
+            );
+            let set_hov = self.hovered_toolbar == ToolbarHover::Settings;
+            if set_hov {
+                fill_round_rect(dc, gx1, gy1, gx2, gy2, r_pill, gdi.br_hover);
+            } else {
+                draw_round_box(dc, gx1, gy1, gx2, gy2, r_pill, gdi.br_input, gdi.pen_border);
+            }
+            SelectObject(dc, gdi.font_icon);
+            SetTextColor(dc, if set_hov { gdi.colors.text } else { gdi.colors.muted });
+            let gear_glyph = [0xE713u16];
+            draw_text(dc, &gear_glyph, gx1, gy1 + 1, gx2, gy2, DT_BASE | DT_CENTER);
 
             fill_rect(
                 dc,
@@ -5659,8 +5814,8 @@ unsafe fn draw_file_pane(
     IntersectClipRect(dc, p_left_px, list_top_px, p_right_px, list_bot_px);
 
     let total_rows = tab.listing.view.len();
-    let first_row = (tab.scroll_px / ROW_H).floor() as usize;
-    let visible_count = (list_h / ROW_H).ceil() as usize + 2;
+    let first_row = (tab.scroll_px / live_row_h()).floor() as usize;
+    let visible_count = (list_h / live_row_h()).ceil() as usize + 2;
     let end_row = (first_row + visible_count).min(total_rows);
     let in_cut_dir = cut_dir == Some(&tab.dir);
 
@@ -5681,9 +5836,9 @@ unsafe fn draw_file_pane(
     let icon_x = s_px(p_left + 13.0, scale);
 
     for row in first_row..end_row {
-        let y = list_top + (row as f32 * ROW_H) - tab.scroll_px;
+        let y = list_top + (row as f32 * live_row_h()) - tab.scroll_px;
         let y1 = s_px(y, scale);
-        let y2 = s_px(y + ROW_H, scale);
+        let y2 = s_px(y + live_row_h(), scale);
 
         let idx = *tab.listing.view.get_unchecked(row);
         let is_sel = tab.sel.contains(idx);
@@ -5732,7 +5887,13 @@ unsafe fn draw_file_pane(
 
         let icon_y = y1 + ((y2 - y1) - icon_sz) / 2;
         let ext_key = ext_key_from_utf16(tab.listing.ext_of(idx), is_dir);
-        if let Some(hicon) = icons.get_or_request(ext_key) {
+        let icon_opt = if !tab.is_zip && !is_dir && crate::icons::needs_per_file_icon(ext_key) {
+            let full = tab.dir.join(String::from_utf16_lossy(tab.listing.name_of(idx)));
+            icons.get_or_request_path(&full, ext_key)
+        } else {
+            icons.get_or_request(ext_key)
+        };
+        if let Some(hicon) = icon_opt {
             IconCache::draw(dc, icon_x, icon_y, icon_sz, hicon);
         } else if is_dir {
             fill_rect(
@@ -5865,7 +6026,7 @@ unsafe fn draw_file_pane(
     }
 
     // Per-pane scrollbar
-    let total_h = total_rows as f32 * ROW_H;
+    let total_h = total_rows as f32 * live_row_h();
     let max_s = (total_h - list_h).max(0.0);
     if max_s > 0.0 {
         let thumb_h = ((list_h / total_h) * list_h).clamp(26.0, list_h);
@@ -6066,7 +6227,15 @@ unsafe fn draw_search_overlay(
 
             let ix = x1 + s_px(16.0, scale);
             let iy = ry1 + ((ry2 - ry1) - icon_sz) / 2;
-            if let Some(hicon) = icons.get_or_request(hit.ext_key) {
+            let hit_icon = if hit.ext_key != crate::icons::DIR_ICON_KEY
+                && crate::icons::needs_per_file_icon(hit.ext_key)
+            {
+                let full = hit.dir.join(&hit.name);
+                icons.get_or_request_path(&full, hit.ext_key)
+            } else {
+                icons.get_or_request(hit.ext_key)
+            };
+            if let Some(hicon) = hit_icon {
                 IconCache::draw(dc, ix, iy, icon_sz, hicon);
             } else {
                 fill_rect(
@@ -6132,8 +6301,21 @@ pub fn run(initial_dir: &str) -> Result<()> {
 
     // t = 0 PARALLEL STARTUP: load saved session & start scanning active tab BEFORE CreateWindowExW!
     let session = crate::session::SessionState::load();
-    let (restored_tabs, restored_active) = if !initial_dir.is_empty() {
-        (vec![Path::new(initial_dir).to_path_buf()], 0usize)
+    let (init_raw, init_force_select) = match initial_dir.strip_prefix("select:") {
+        Some(rest) => (rest, true),
+        None => (initial_dir, false),
+    };
+    let mut init_pending_select: Option<String> = None;
+    let (restored_tabs, restored_active) = if !init_raw.is_empty() {
+        let p = PathBuf::from(init_raw);
+        if !init_force_select && p.is_dir() {
+            (vec![p], 0usize)
+        } else if let Some(parent) = p.parent().filter(|pp| pp.is_dir()) {
+            init_pending_select = p.file_name().map(|n| n.to_string_lossy().into_owned());
+            (vec![parent.to_path_buf()], 0usize)
+        } else {
+            (vec![p], 0usize)
+        }
     } else if !session.tabs.is_empty() {
         let act = session.active_tab.min(session.tabs.len() - 1);
         (session.tabs.clone(), act)
@@ -6187,6 +6369,10 @@ pub fn run(initial_dir: &str) -> Result<()> {
 
         let config = AppConfig::load();
         let show_sidebar = config.show_sidebar;
+        LIVE_ROW_H.store(config.row_height.round() as u32, Ordering::Relaxed);
+        LIVE_FONT_SIZE_TENTHS.store((config.font_size * 10.0).round() as u32, Ordering::Relaxed);
+        crate::model::set_show_hidden(config.show_hidden);
+        crate::ops::set_configured_copy_threads(config.copy_threads);
         apply_dwm_theme(hwnd, &config);
 
         let mut rc = RECT::default();
@@ -6289,7 +6475,7 @@ pub fn run(initial_dir: &str) -> Result<()> {
             cut_dir: None,
             cut_all: false,
             cut_names: HashSet::new(),
-            pending_select_name: None,
+            pending_select_name: init_pending_select,
             last_extract_req: None,
             hovered_row: None,
             hovered_pane_right: false,
@@ -6850,6 +7036,13 @@ unsafe fn open_context_menu_safe(
             sel_count,
             single_is_dir,
             single_is_zip,
+            single_is_link: !in_zip
+                && !on_background
+                && names.len() == 1
+                && (names[0].to_ascii_lowercase().ends_with(".lnk")
+                    || std::fs::symlink_metadata(dir.join(&names[0]))
+                        .map(|m| m.file_type().is_symlink())
+                        .unwrap_or(false)),
             has_clipboard_files: clipboard_has_files(),
             show_sidebar: show_sb,
             active_theme: &active_theme,
@@ -6867,6 +7060,8 @@ unsafe fn open_context_menu_safe(
         match action {
             FastMenuAction::None => return,
             FastMenuAction::Open => state.activate_cursor("menu"),
+            FastMenuAction::OpenFileLocation => state.open_file_location(),
+            FastMenuAction::Properties => state.open_properties(on_background),
             FastMenuAction::OpenInNewTab => {
                 if let Some(first) = names.first() {
                     let next = dir.join(first);
@@ -6897,6 +7092,7 @@ unsafe fn open_context_menu_safe(
                 state.invalidate();
             }
             FastMenuAction::SetTheme(tname) => state.apply_theme_preset(&tname, true),
+            FastMenuAction::OpenSettings => state.open_settings_window(),
             FastMenuAction::OpenConfig => state.open_config_in_editor(),
             FastMenuAction::ReloadConfig => state.reload_config_file(),
             FastMenuAction::OpenWindowsMenu => open_win_shell = true,
@@ -6943,7 +7139,7 @@ unsafe extern "system" fn wndproc(
             let list_top = state.list_top();
             let list_bot = state.list_bottom();
             if state.pane_at_x(x_dip).is_some() && y_dip >= list_top && y_dip < list_bot {
-                let row = ((y_dip - list_top + state.tab().scroll_px) / ROW_H).floor() as usize;
+                let row = ((y_dip - list_top + state.tab().scroll_px) / live_row_h()).floor() as usize;
                 Some(row >= state.tab().listing.view.len())
             } else {
                 None
@@ -6964,8 +7160,8 @@ unsafe extern "system" fn wndproc(
                 let state = &*ptr;
                 if state.focus == FocusMode::List {
                     let row = state.tab().sel.cursor.unwrap_or(0);
-                    let y_dip = (state.list_top() + (row as f32 * ROW_H) - state.tab().scroll_px
-                        + ROW_H * 0.7)
+                    let y_dip = (state.list_top() + (row as f32 * live_row_h()) - state.tab().scroll_px
+                        + live_row_h() * 0.7)
                         .clamp(state.list_top() + 8.0, state.list_bottom() - 8.0);
                     let on_bg = state.tab().listing.view.is_empty();
                     let (pl, _) = state.pane_bounds_dip(state.right_active && state.is_split());
@@ -7046,9 +7242,13 @@ unsafe extern "system" fn wndproc(
 
         WM_APP_INIT_DND => {
             if let Some((tab_id, gen, dir_jobs)) = state.deferred_initial_dir_sizes.take() {
-                state.dir_sizes.request_sizes(tab_id, gen, dir_jobs);
+                if state.config.enable_mft_sizes {
+                    state.dir_sizes.request_sizes(tab_id, gen, dir_jobs);
+                }
             }
-            state.dir_sizes.prewarm_fixed_drives(Some(&state.tabs[state.active_tab].dir));
+            if state.config.enable_mft_sizes {
+                state.dir_sizes.prewarm_fixed_drives(Some(&state.tabs[state.active_tab].dir));
+            }
             if !state.drop_registered {
                 let cbs = DropCallbacks {
                     on_hover: dnd_on_hover,
@@ -7163,7 +7363,7 @@ unsafe extern "system" fn wndproc(
                 state.mouse_in_right = is_r;
             }
 
-            let step_px = notches * ROW_H * 3.0;
+            let step_px = notches * live_row_h() * 3.0;
             if state.is_split() && state.mouse_in_right {
                 if let Some(rt) = &mut state.right_tab {
                     rt.scroll_target_px -= step_px;
@@ -7354,6 +7554,8 @@ unsafe extern "system" fn wndproc(
                     };
                 } else if pt_in_rect(x, y, state.pc_btn_rect_dip()) {
                     new_tb_hov = ToolbarHover::PcSearch;
+                } else if pt_in_rect(x, y, state.settings_btn_rect_dip()) {
+                    new_tb_hov = ToolbarHover::Settings;
                 } else if pt_in_rect(x, y, state.split_btn_rect_dip()) {
                     new_tb_hov = ToolbarHover::Split;
                 } else if pt_in_rect(x, y, state.addr_rect_dip())
@@ -7390,7 +7592,7 @@ unsafe extern "system" fn wndproc(
                     } else {
                         &state.tabs[state.active_tab]
                     };
-                    let row = ((y - list_top + t.scroll_px) / ROW_H).floor() as usize;
+                    let row = ((y - list_top + t.scroll_px) / live_row_h()).floor() as usize;
                     if row < t.listing.view.len() {
                         (Some(row), is_r)
                     } else {
@@ -7463,7 +7665,7 @@ unsafe extern "system" fn wndproc(
                     } else {
                         &state.tabs[state.active_tab]
                     };
-                    let row = ((y - list_top + t.scroll_px) / ROW_H).floor() as usize;
+                    let row = ((y - list_top + t.scroll_px) / live_row_h()).floor() as usize;
                     if let Some(&idx) = t.listing.view.get(row) {
                         if t.listing.is_dir(idx)
                             || (!t.is_zip && is_archive_name_utf16(t.listing.name_of(idx)))
@@ -7503,7 +7705,7 @@ unsafe extern "system" fn wndproc(
                     state.col_date_w,
                 );
                 if y >= list_top && y < list_bot && x <= table_right + 4.0 {
-                    let row = ((y - list_top + state.tab().scroll_px) / ROW_H).floor() as usize;
+                    let row = ((y - list_top + state.tab().scroll_px) / live_row_h()).floor() as usize;
                     let t = state.tab_mut();
                     if row < t.listing.view.len() {
                         let idx = t.listing.view[row];
@@ -7626,6 +7828,11 @@ unsafe extern "system" fn wndproc(
                 let addr_rc = state.addr_rect_dip();
                 let filt_rc = state.filter_rect_dip();
                 let pc_rc = state.pc_btn_rect_dip();
+                let set_rc = state.settings_btn_rect_dip();
+                if pt_in_rect(x, y, set_rc) {
+                    state.open_settings_window();
+                    return LRESULT(0);
+                }
                 let sp_rc = state.split_btn_rect_dip();
                 if pt_in_rect(x, y, sp_rc) {
                     state.toggle_split();
@@ -7738,7 +7945,7 @@ unsafe extern "system" fn wndproc(
                 }
                 state.invalidate();
             } else if y >= list_top && y < list_bot {
-                let row = ((y - list_top + state.tab().scroll_px) / ROW_H).floor() as usize;
+                let row = ((y - list_top + state.tab().scroll_px) / live_row_h()).floor() as usize;
                 let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
                 let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
                 let (_, _, _, table_right) = pane_columns(
@@ -7752,6 +7959,8 @@ unsafe extern "system" fn wndproc(
 
                 let mut start_pd = None;
                 let mut start_mq = None;
+                let single_click_mode = state.config.single_click_open;
+                let mut single_click_activate = false;
                 {
                     let t = state.tab_mut();
                     if !in_free_space && row < t.listing.view.len() {
@@ -7767,7 +7976,9 @@ unsafe extern "system" fn wndproc(
                         } else {
                             t.sel.cursor = Some(row);
                         }
-                        if !t.is_zip && t.sel.count > 0 {
+                        if single_click_mode && !ctrl && !shift {
+                            single_click_activate = true;
+                        } else if !t.is_zip && t.sel.count > 0 {
                             start_pd = Some(PendingDrag {
                                 start_x: x,
                                 start_y: y,
@@ -7802,6 +8013,10 @@ unsafe extern "system" fn wndproc(
                 state.marquee = start_mq;
                 if state.marquee.is_some() {
                     SetCapture(hwnd.0);
+                    SetTimer(hwnd.0, MARQUEE_TIMER_ID, 16, std::ptr::null());
+                }
+                if single_click_activate {
+                    state.activate_cursor("click");
                 }
                 state.refresh_status_text();
                 state.invalidate();
@@ -7809,6 +8024,14 @@ unsafe extern "system" fn wndproc(
             LRESULT(0)
         }
 
+        crate::settings_ui::WM_APP_SETTINGS_CHANGED => {
+            state.apply_settings_reload();
+            return LRESULT(0);
+        }
+        crate::settings_ui::WM_APP_OPEN_CONFIG_FILE => {
+            state.open_config_in_editor();
+            return LRESULT(0);
+        }
         WM_LBUTTONDBLCLK => {
             if state.focus != FocusMode::GlobalSearch {
                 let sc = state.dpi / 96.0;
@@ -7886,7 +8109,7 @@ unsafe extern "system" fn wndproc(
                 );
                 if y >= list_top && y < list_bot && x <= table_right + 4.0 {
                     state.set_active_pane(is_r);
-                    let row = ((y - list_top + state.tab().scroll_px) / ROW_H).floor() as usize;
+                    let row = ((y - list_top + state.tab().scroll_px) / live_row_h()).floor() as usize;
                     let hit = {
                         let t = state.tab_mut();
                         if row < t.listing.view.len() {
@@ -7916,6 +8139,10 @@ unsafe extern "system" fn wndproc(
 
         WM_SYSKEYDOWN => {
             let vk = wparam.0 as u16;
+            if vk == VK_RETURN.0 && state.focus == FocusMode::List {
+                state.open_properties(false);
+                return LRESULT(0);
+            }
             if vk == VK_LEFT.0 {
                 state.go_back();
                 return LRESULT(0);
@@ -8131,6 +8358,10 @@ unsafe extern "system" fn wndproc(
             }
 
             // Tab & Sidebar global shortcuts
+            if ctrl && !shift && vk == 0xBC {
+                state.open_settings_window();
+                return LRESULT(0);
+            }
             if ctrl && shift && vk == b'T' as u16 {
                 let next = state.config.next_preset_name().to_string();
                 state.apply_theme_preset(&next, true);
@@ -8327,7 +8558,7 @@ unsafe extern "system" fn wndproc(
                 return LRESULT(0);
             }
 
-            let page = (state.list_height() / ROW_H).floor().max(1.0) as isize;
+            let page = (state.list_height() / live_row_h()).floor().max(1.0) as isize;
             if vk == VK_DOWN.0 {
                 state.status_flash = None;
                 state.move_cursor(1, shift);
@@ -8450,25 +8681,12 @@ unsafe extern "system" fn wndproc(
         }
 
         WM_COPYDATA => {
-            if let Some(dir) = crate::shell_int::decode_copydata_path(lparam.0) {
-                if dir.is_dir() {
-                    let tid = state.next_tab_id;
-                    state.next_tab_id += 1;
-                    let mut tab = Tab::new(tid, dir.clone());
-                    tab.pending_scan = true;
-                    tab.pending_gen = state.worker.request_scan(
-                        tid,
-                        dir.clone(),
-                        SortKey::Name,
-                        true,
-                        false,
-                    );
-                    state.tabs.push(tab);
-                    state.active_tab = state.tabs.len() - 1;
-                    state.right_active = false;
-                    state.watcher.watch(dir);
-                    state.refresh_status_text();
-                    state.invalidate();
+            if let Some((path, force_select)) = crate::shell_int::decode_copydata_request(lparam.0) {
+                if !force_select && path.is_dir() {
+                    state.open_new_tab(path);
+                    return LRESULT(1);
+                } else if path.parent().map(|p| p.is_dir()).unwrap_or(false) {
+                    state.navigate_and_select(path, true);
                     return LRESULT(1);
                 }
             }
@@ -9058,6 +9276,12 @@ unsafe fn draw_marquee_rect(
     marquee_gdi::SetDCBrushColor(dc, accent);
     frame_rect(dc, x1, y1, x2, y2, dc_brush);
 }
+
+
+
+
+
+
 
 
 

@@ -644,10 +644,127 @@ struct CopyTask {
     dst: PathBuf,
 }
 
+const NT_OBJ_CASE_INSENSITIVE: u32 = 0x0000_0040;
+const NT_SYNCHRONIZE: u32 = 0x0010_0000;
+const NT_FILE_READ_DATA: u32 = 0x0001;
+const NT_FILE_WRITE_DATA: u32 = 0x0002;
+const NT_FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+const NT_FILE_DIR_ACCESS: u32 = 0x0021; // FILE_LIST_DIRECTORY | FILE_TRAVERSE
+const NT_FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+const NT_FILE_OPEN: u32 = 1;
+const NT_FILE_OVERWRITE_IF: u32 = 5;
+const NT_OPEN_SRC_OPTS: u32 = 0x0000_0064; // SYNCHRONOUS_IO_NONALERT | NON_DIRECTORY_FILE | SEQUENTIAL_ONLY
+const NT_OPEN_DST_OPTS: u32 = 0x0000_0060; // SYNCHRONOUS_IO_NONALERT | NON_DIRECTORY_FILE
+const MAX_CACHED_DIR_HANDLES: usize = 512;
+
+#[repr(C)]
+struct NtUnicodeString {
+    length: u16,
+    maximum_length: u16,
+    buffer: *const u16,
+}
+
+#[repr(C)]
+struct NtObjectAttributes {
+    length: u32,
+    root_directory: *mut c_void,
+    object_name: *const NtUnicodeString,
+    attributes: u32,
+    security_descriptor: *const c_void,
+    security_quality_of_service: *const c_void,
+}
+
+#[repr(C)]
+struct NtIoStatusBlock {
+    status: isize,
+    information: usize,
+}
+
+#[link(name = "ntdll")]
+#[allow(non_snake_case)]
+extern "system" {
+    fn NtCreateFile(
+        FileHandle: *mut *mut c_void,
+        DesiredAccess: u32,
+        ObjectAttributes: *const NtObjectAttributes,
+        IoStatusBlock: *mut NtIoStatusBlock,
+        AllocationSize: *const i64,
+        FileAttributes: u32,
+        ShareAccess: u32,
+        CreateDisposition: u32,
+        CreateOptions: u32,
+        EaBuffer: *const c_void,
+        EaLength: u32,
+    ) -> i32;
+}
+
+struct DirHandlePair {
+    src: *mut c_void,
+    dst: *mut c_void,
+}
+
+unsafe impl Send for DirHandlePair {}
+unsafe impl Sync for DirHandlePair {}
+
+impl DirHandlePair {
+    fn open(src_prefix: &[u16], dst_prefix: &[u16]) -> Self {
+        let mut ws = Vec::with_capacity(src_prefix.len() + 1);
+        ws.extend_from_slice(src_prefix);
+        ws.push(0);
+        let mut wd = Vec::with_capacity(dst_prefix.len() + 1);
+        wd.extend_from_slice(dst_prefix);
+        wd.push(0);
+        unsafe {
+            let src = CreateFileW(
+                ws.as_ptr(),
+                NT_FILE_DIR_ACCESS,
+                FILE_SHARE_ALL,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                NT_FILE_FLAG_BACKUP_SEMANTICS,
+                std::ptr::null_mut(),
+            );
+            let dst = CreateFileW(
+                wd.as_ptr(),
+                NT_FILE_DIR_ACCESS,
+                FILE_SHARE_ALL,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                NT_FILE_FLAG_BACKUP_SEMANTICS,
+                std::ptr::null_mut(),
+            );
+            Self { src, dst }
+        }
+    }
+
+    #[inline]
+    fn valid(&self) -> bool {
+        !self.src.is_null()
+            && self.src != INVALID_HANDLE_VALUE
+            && !self.dst.is_null()
+            && self.dst != INVALID_HANDLE_VALUE
+    }
+}
+
+impl Drop for DirHandlePair {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.src.is_null() && self.src != INVALID_HANDLE_VALUE {
+                CloseHandle(self.src);
+            }
+            if !self.dst.is_null() && self.dst != INVALID_HANDLE_VALUE {
+                CloseHandle(self.dst);
+            }
+        }
+    }
+}
+
 struct FastCopyTask {
     dir_idx: u32,
     name_off: u32,
     name_len: u16,
+    size: u64,
+    mtime: i64,
 }
 
 fn path_to_extended_wide_prefix(p: &Path) -> Vec<u16> {
@@ -836,11 +953,85 @@ fn worker_thread_count(work_items: usize) -> usize {
     }
 }
 
+fn copy_worker_thread_count(file_count: usize, dir_count: usize, avg_bytes: u64) -> usize {
+    if file_count <= 1 {
+        return 1;
+    }
+    let hw = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    let cap = if avg_bytes < 64 * 1024 {
+        if dir_count <= 2 { 2 } else { 4 }
+    } else if avg_bytes < 4 * 1024 * 1024 {
+        8
+    } else {
+        16
+    };
+    hw.min(cap).min(file_count).max(1)
+}
+
 pub fn bench_progress() -> Arc<OpProgress> {
     Arc::new(OpProgress::new())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum CopyBenchMode {
+    NtFull = 0,
+    NtSkipZero = 1,
+    NtNoTime = 2,
+    CopyFileEx = 3,
+}
+
+impl CopyBenchMode {
+    #[inline]
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::NtSkipZero,
+            2 => Self::NtNoTime,
+            3 => Self::CopyFileEx,
+            _ => Self::NtFull,
+        }
+    }
+}
+
+static BENCH_COPY_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static BENCH_COPY_THREADS: AtomicUsize = AtomicUsize::new(0);
+static CONFIG_COPY_THREADS: AtomicUsize = AtomicUsize::new(0);
+
+pub fn set_configured_copy_threads(threads: usize) {
+    CONFIG_COPY_THREADS.store(threads.min(16), Ordering::Relaxed);
+}
+
+struct BenchModeGuard;
+impl Drop for BenchModeGuard {
+    fn drop(&mut self) {
+        BENCH_COPY_MODE.store(CopyBenchMode::NtFull as u8, Ordering::Relaxed);
+        BENCH_COPY_THREADS.store(0, Ordering::Relaxed);
+    }
+}
+
 pub fn bench_parallel_copy(sources: &[PathBuf], dest_dir: &Path) -> OpSummary {
+    bench_parallel_copy_threads(sources, dest_dir, CopyBenchMode::NtFull, 0)
+}
+
+pub fn bench_parallel_copy_mode(
+    sources: &[PathBuf],
+    dest_dir: &Path,
+    mode: CopyBenchMode,
+) -> OpSummary {
+    bench_parallel_copy_threads(sources, dest_dir, mode, 0)
+}
+
+pub fn bench_parallel_copy_threads(
+    sources: &[PathBuf],
+    dest_dir: &Path,
+    mode: CopyBenchMode,
+    threads: usize,
+) -> OpSummary {
+    BENCH_COPY_MODE.store(mode as u8, Ordering::Relaxed);
+    BENCH_COPY_THREADS.store(threads, Ordering::Relaxed);
+    let _guard = BenchModeGuard;
     let mut scanner = Scanner::new().expect("failed to init bench scanner");
     let mut dir_buf = DirListing::with_capacity(16_384);
     let progress = Arc::new(OpProgress::new());
@@ -986,6 +1177,8 @@ fn run_parallel_copy(
                                     dir_idx,
                                     name_off,
                                     name_len: name_u16.len() as u16,
+                                    size: dir_buf.sizes[i as usize],
+                                    mtime: dir_buf.modified[i as usize],
                                 });
                             }
                         }
@@ -1017,13 +1210,45 @@ fn run_parallel_copy(
         }
 
         if !nested_tasks.is_empty() && !progress.cancel.load(Ordering::Acquire) {
-            let p2_threads = worker_thread_count(nested_tasks.len());
+            let copy_mode = CopyBenchMode::from_u8(BENCH_COPY_MODE.load(Ordering::Relaxed));
+            let dir_handles: Vec<DirHandlePair> =
+                if copy_mode != CopyBenchMode::CopyFileEx && dir_prefixes.len() <= MAX_CACHED_DIR_HANDLES {
+                    dir_prefixes
+                        .iter()
+                        .map(|(sp, dp)| DirHandlePair::open(sp, dp))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+            let mut max_file_size = 0u64;
+            let mut total_file_bytes = 0u64;
+            for t in &nested_tasks {
+                max_file_size = max_file_size.max(t.size);
+                total_file_bytes = total_file_bytes.saturating_add(t.size);
+            }
+            let avg_file_bytes = total_file_bytes / (nested_tasks.len() as u64).max(1);
+            let worker_buf_len = if copy_mode == CopyBenchMode::CopyFileEx {
+                0
+            } else {
+                (max_file_size.saturating_add(4096) as usize).clamp(64 * 1024, COPY_BUF_BYTES)
+            };
+
+            let forced_t = BENCH_COPY_THREADS.load(Ordering::Relaxed);
+            let cfg_t = CONFIG_COPY_THREADS.load(Ordering::Relaxed);
+            let p2_threads = if forced_t > 0 {
+                forced_t.min(nested_tasks.len())
+            } else if cfg_t > 0 {
+                cfg_t.min(nested_tasks.len())
+            } else {
+                copy_worker_thread_count(nested_tasks.len(), dir_prefixes.len(), avg_file_bytes)
+            };
             max_threads = max_threads.max(p2_threads);
-            let batch_size: usize = if nested_tasks.len() >= 512 { 16 } else { 1 };
+            let batch_size: usize = if nested_tasks.len() >= 512 { 32 } else { 1 };
             let next_idx = AtomicUsize::new(0);
             let next_ref = &next_idx;
             let tasks_ref = nested_tasks.as_slice();
             let prefixes_ref = dir_prefixes.as_slice();
+            let handles_ref = dir_handles.as_slice();
             let arena_ref = name_arena.as_slice();
             let prog_ref = progress.as_ref();
             let err_ref = &err_count;
@@ -1032,7 +1257,7 @@ fn run_parallel_copy(
             std::thread::scope(|s| {
                 for _ in 0..p2_threads {
                     s.spawn(move || {
-                        let mut buf = vec![0u8; COPY_BUF_BYTES];
+                        let mut buf = vec![0u8; worker_buf_len];
                         let mut w_src: Vec<u16> = Vec::with_capacity(260);
                         let mut w_dst: Vec<u16> = Vec::with_capacity(260);
                         loop {
@@ -1050,25 +1275,53 @@ fn run_parallel_copy(
                                 if prog_ref.cancel.load(Ordering::Acquire) {
                                     break;
                                 }
-                                let (ref sp, ref dp) = prefixes_ref[t.dir_idx as usize];
                                 let off = t.name_off as usize;
                                 let name = &arena_ref[off..off + t.name_len as usize];
-                                w_src.clear();
-                                w_src.extend_from_slice(sp);
-                                w_src.extend_from_slice(name);
-                                w_src.push(0);
-                                w_dst.clear();
-                                w_dst.extend_from_slice(dp);
-                                w_dst.extend_from_slice(name);
-                                w_dst.push(0);
+                                let d_idx = t.dir_idx as usize;
 
-                                if let Err(e) = copy_file_direct_wide(
-                                    &w_src,
-                                    &w_dst,
-                                    &mut buf,
-                                    prog_ref,
-                                    &mut local_bytes,
-                                ) {
+                                let res = if copy_mode == CopyBenchMode::CopyFileEx {
+                                    let (ref sp, ref dp) = prefixes_ref[d_idx];
+                                    w_src.clear();
+                                    w_src.extend_from_slice(sp);
+                                    w_src.extend_from_slice(name);
+                                    w_src.push(0);
+                                    w_dst.clear();
+                                    w_dst.extend_from_slice(dp);
+                                    w_dst.extend_from_slice(name);
+                                    w_dst.push(0);
+                                    copy_file_ex_wide(&w_src, &w_dst, t.size, &mut local_bytes)
+                                } else if let Some(pair) = handles_ref.get(d_idx).filter(|p| p.valid()) {
+                                    copy_file_relative_nt(
+                                        pair.src,
+                                        pair.dst,
+                                        name,
+                                        t.size,
+                                        t.mtime,
+                                        copy_mode,
+                                        &mut buf,
+                                        prog_ref,
+                                        &mut local_bytes,
+                                    )
+                                } else {
+                                    let (ref sp, ref dp) = prefixes_ref[d_idx];
+                                    w_src.clear();
+                                    w_src.extend_from_slice(sp);
+                                    w_src.extend_from_slice(name);
+                                    w_src.push(0);
+                                    w_dst.clear();
+                                    w_dst.extend_from_slice(dp);
+                                    w_dst.extend_from_slice(name);
+                                    w_dst.push(0);
+                                    copy_file_direct_wide(
+                                        &w_src,
+                                        &w_dst,
+                                        &mut buf,
+                                        prog_ref,
+                                        &mut local_bytes,
+                                    )
+                                };
+
+                                if let Err(e) = res {
                                     err_ref.fetch_add(1, Ordering::Relaxed);
                                     let mut g = first_err_ref.lock().unwrap();
                                     if g.is_none() {
@@ -1474,6 +1727,213 @@ unsafe fn stream_handles_batched(
     result
 }
 
+#[link(name = "kernel32")]
+#[allow(non_snake_case)]
+extern "system" {
+    fn CopyFileExW(
+        lpExistingFileName: *const u16,
+        lpNewFileName: *const u16,
+        lpProgressRoutine: *const c_void,
+        lpData: *mut c_void,
+        pbCancel: *mut i32,
+        dwCopyFlags: u32,
+    ) -> i32;
+}
+
+fn copy_file_ex_wide(
+    w_src: &[u16],
+    w_dst: &[u16],
+    expected_size: u64,
+    local_bytes: &mut u64,
+) -> Result<(), String> {
+    let ok = unsafe {
+        CopyFileExW(
+            w_src.as_ptr(),
+            w_dst.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if ok == 0 {
+        let err = unsafe { GetLastError() };
+        let s = String::from_utf16_lossy(&w_src[..w_src.len().saturating_sub(1)]);
+        Err(format!("CopyFileExW {s} failed (Win32 {err})"))
+    } else {
+        *local_bytes += expected_size;
+        Ok(())
+    }
+}
+
+fn copy_file_relative_nt(
+    src_dir: *mut c_void,
+    dst_dir: *mut c_void,
+    name: &[u16],
+    expected_size: u64,
+    mtime_i64: i64,
+    mode: CopyBenchMode,
+    buf: &mut [u8],
+    progress: &OpProgress,
+    local_bytes: &mut u64,
+) -> Result<(), String> {
+    if name.len() > 16_384 {
+        return Err("Filename too long".into());
+    }
+    let byte_len = (name.len() * 2) as u16;
+    let uname = NtUnicodeString {
+        length: byte_len,
+        maximum_length: byte_len,
+        buffer: name.as_ptr(),
+    };
+    let oa_src = NtObjectAttributes {
+        length: std::mem::size_of::<NtObjectAttributes>() as u32,
+        root_directory: src_dir,
+        object_name: &uname,
+        attributes: NT_OBJ_CASE_INSENSITIVE,
+        security_descriptor: std::ptr::null(),
+        security_quality_of_service: std::ptr::null(),
+    };
+    let oa_dst = NtObjectAttributes {
+        length: std::mem::size_of::<NtObjectAttributes>() as u32,
+        root_directory: dst_dir,
+        object_name: &uname,
+        attributes: NT_OBJ_CASE_INSENSITIVE,
+        security_descriptor: std::ptr::null(),
+        security_quality_of_service: std::ptr::null(),
+    };
+
+    unsafe {
+        let mut iosb = NtIoStatusBlock { status: 0, information: 0 };
+
+        // Mode: NtSkipZero ? skip opening/reading source for 0-byte files
+        if mode == CopyBenchMode::NtSkipZero && expected_size == 0 {
+            let mut h_dst: *mut c_void = std::ptr::null_mut();
+            let st_dst = NtCreateFile(
+                &mut h_dst,
+                NT_FILE_WRITE_DATA | NT_FILE_WRITE_ATTRIBUTES | NT_SYNCHRONIZE,
+                &oa_dst,
+                &mut iosb,
+                std::ptr::null(),
+                FILE_ATTRIBUTE_NORMAL,
+                0,
+                NT_FILE_OVERWRITE_IF,
+                NT_OPEN_DST_OPTS,
+                std::ptr::null(),
+                0,
+            );
+            if st_dst < 0 || h_dst.is_null() {
+                let n = String::from_utf16_lossy(name);
+                return Err(format!("Create {n} failed (NTSTATUS 0x{:08X})", st_dst as u32));
+            }
+            if mtime_i64 > 0 {
+                let ft: FileTime = std::mem::transmute(mtime_i64);
+                SetFileTime(h_dst, &ft, &ft, &ft);
+            }
+            CloseHandle(h_dst);
+            return Ok(());
+        }
+
+        let mut h_src: *mut c_void = std::ptr::null_mut();
+        let st_src = NtCreateFile(
+            &mut h_src,
+            NT_FILE_READ_DATA | NT_SYNCHRONIZE,
+            &oa_src,
+            &mut iosb,
+            std::ptr::null(),
+            0,
+            FILE_SHARE_ALL,
+            NT_FILE_OPEN,
+            NT_OPEN_SRC_OPTS,
+            std::ptr::null(),
+            0,
+        );
+        if st_src < 0 || h_src.is_null() {
+            let n = String::from_utf16_lossy(name);
+            return Err(format!("Open {n} failed (NTSTATUS 0x{:08X})", st_src as u32));
+        }
+
+        let mut h_dst: *mut c_void = std::ptr::null_mut();
+        let alloc = expected_size.min(i64::MAX as u64) as i64;
+        let alloc_ptr = if alloc > 0 { &alloc as *const i64 } else { std::ptr::null() };
+        let st_dst = NtCreateFile(
+            &mut h_dst,
+            NT_FILE_WRITE_DATA | NT_FILE_WRITE_ATTRIBUTES | NT_SYNCHRONIZE,
+            &oa_dst,
+            &mut iosb,
+            alloc_ptr,
+            FILE_ATTRIBUTE_NORMAL,
+            0,
+            NT_FILE_OVERWRITE_IF,
+            NT_OPEN_DST_OPTS,
+            std::ptr::null(),
+            0,
+        );
+        if st_dst < 0 || h_dst.is_null() {
+            CloseHandle(h_src);
+            let n = String::from_utf16_lossy(name);
+            return Err(format!("Create {n} failed (NTSTATUS 0x{:08X})", st_dst as u32));
+        }
+
+        let mut result = Ok(());
+        loop {
+            if progress.cancel.load(Ordering::Acquire) {
+                break;
+            }
+            let mut n_read: u32 = 0;
+            let ok = ReadFile(
+                h_src,
+                buf.as_mut_ptr() as *mut c_void,
+                buf.len() as u32,
+                &mut n_read,
+                std::ptr::null_mut(),
+            );
+            if ok == 0 {
+                result = Err(format!("Read error (Win32 {})", GetLastError()));
+                break;
+            }
+            if n_read == 0 {
+                break;
+            }
+
+            let mut written_total: usize = 0;
+            while written_total < n_read as usize {
+                let mut n_written: u32 = 0;
+                let w_ok = WriteFile(
+                    h_dst,
+                    buf.as_ptr().add(written_total) as *const c_void,
+                    n_read - written_total as u32,
+                    &mut n_written,
+                    std::ptr::null_mut(),
+                );
+                if w_ok == 0 || n_written == 0 {
+                    result = Err(format!("Write error (Win32 {})", GetLastError()));
+                    break;
+                }
+                written_total += n_written as usize;
+            }
+            if result.is_err() {
+                break;
+            }
+
+            if (n_read as usize) < buf.len() {
+                *local_bytes += n_read as u64;
+                break;
+            } else {
+                progress.bytes_done.fetch_add(n_read as u64, Ordering::Relaxed);
+            }
+        }
+
+        if result.is_ok() && mode != CopyBenchMode::NtNoTime && mtime_i64 > 0 {
+            let ft: FileTime = std::mem::transmute(mtime_i64);
+            SetFileTime(h_dst, &ft, &ft, &ft);
+        }
+        CloseHandle(h_dst);
+        CloseHandle(h_src);
+        result
+    }
+}
+
 fn run_recycle(targets: &[PathBuf], progress: &Arc<OpProgress>) -> OpSummary {
     let t0 = Instant::now();
     progress
@@ -1657,6 +2117,11 @@ fn run_perm_delete(
         select_after: None,
     }
 }
+
+
+
+
+
 
 
 

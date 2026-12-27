@@ -1,6 +1,19 @@
 use std::cmp::Ordering;
 
+pub const FILE_ATTRIBUTE_HIDDEN: u32 = 0x0000_0002;
 pub const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0000_0010;
+
+static SHOW_HIDDEN_FILES: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_show_hidden(show: bool) {
+    SHOW_HIDDEN_FILES.store(show, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[inline(always)]
+pub fn show_hidden_enabled() -> bool {
+    SHOW_HIDDEN_FILES.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct NameSpan {
@@ -50,6 +63,9 @@ impl DirListing {
 
     #[inline(always)]
     pub fn push(&mut self, name: &[u16], size: u64, modified: i64, attrs: u32) {
+        if !show_hidden_enabled() && (attrs & FILE_ATTRIBUTE_HIDDEN) != 0 {
+            return;
+        }
         let offset = self.names_utf16.len() as u32;
         let len = name.len().min(u16::MAX as usize) as u16;
         self.names_utf16.extend_from_slice(&name[..len as usize]);
@@ -288,4 +304,5 @@ fn merge_two<F: Fn(u32, u32) -> Ordering>(left: &[u32], right: &[u32], out: &mut
         out[k..].copy_from_slice(&right[j..]);
     }
 }
+
 

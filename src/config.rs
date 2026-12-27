@@ -1,7 +1,16 @@
 use std::fs;
 use std::path::PathBuf;
 
-pub const PRESETS: [&str; 6] = ["graphite", "paper", "obsidian", "windy", "nord", "monochrome"];
+pub const PRESETS: [&str; 8] = [
+    "graphite",
+    "paper",
+    "obsidian",
+    "windy",
+    "nord",
+    "monochrome",
+    "gruvbox",
+    "tokyo",
+];
 
 pub const fn rgb(r: u8, g: u8, b: u8) -> u32 {
     (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
@@ -38,8 +47,18 @@ pub struct AppConfig {
     pub colors: ThemeColors,
     pub font_ui: String,
     pub font_mono: String,
+    pub font_size: f32,
     pub row_height: f32,
     pub show_sidebar: bool,
+    pub show_statusbar: bool,
+    pub show_hidden: bool,
+    pub single_click_open: bool,
+    pub confirm_delete: bool,
+    pub restore_session: bool,
+    pub startup_dir: String,
+    pub enable_usn_sync: bool,
+    pub enable_mft_sizes: bool,
+    pub copy_threads: usize, // 0 = Auto (adaptive 2T/4T/8T/16T)
 }
 
 impl AppConfig {
@@ -183,8 +202,59 @@ impl AppConfig {
                     bar_track: rgb(0x24, 0x24, 0x24),
                 },
             ),
+            "gruvbox" => (
+                "gruvbox",
+                true,
+                ThemeColors {
+                    tabbar: rgb(0x1D, 0x20, 0x21),
+                    main: rgb(0x28, 0x28, 0x28),
+                    sidebar: rgb(0x24, 0x24, 0x24),
+                    surface: rgb(0x32, 0x30, 0x2F),
+                    input: rgb(0x3C, 0x38, 0x36),
+                    hover: rgb(0x3C, 0x38, 0x36),
+                    select: rgb(0x4E, 0x43, 0x36),
+                    danger_bg: rgb(0x5A, 0x23, 0x1E),
+                    border: rgb(0x50, 0x49, 0x45),
+                    text: rgb(0xEB, 0xDB, 0xB2),
+                    text_cut: rgb(0x7C, 0x6F, 0x64),
+                    muted: rgb(0xA8, 0x99, 0x84),
+                    accent: rgb(0xFE, 0x80, 0x19),
+                    warn: rgb(0xFA, 0xBD, 0x2F),
+                    danger: rgb(0xFB, 0x49, 0x34),
+                    dir: rgb(0xFA, 0xBD, 0x2F),
+                    zip: rgb(0xD3, 0x86, 0x9B),
+                    thumb: rgb(0x66, 0x5C, 0x54),
+                    thumb_active: rgb(0x7C, 0x6F, 0x64),
+                    bar_track: rgb(0x50, 0x49, 0x45),
+                },
+            ),
+            "tokyo" => (
+                "tokyo",
+                true,
+                ThemeColors {
+                    tabbar: rgb(0x16, 0x16, 0x1E),
+                    main: rgb(0x1A, 0x1B, 0x26),
+                    sidebar: rgb(0x16, 0x17, 0x21),
+                    surface: rgb(0x24, 0x28, 0x3B),
+                    input: rgb(0x29, 0x2E, 0x42),
+                    hover: rgb(0x29, 0x2E, 0x42),
+                    select: rgb(0x33, 0x46, 0x7C),
+                    danger_bg: rgb(0x4A, 0x20, 0x2A),
+                    border: rgb(0x3B, 0x42, 0x61),
+                    text: rgb(0xC0, 0xCA, 0xF5),
+                    text_cut: rgb(0x56, 0x5F, 0x89),
+                    muted: rgb(0x7A, 0x88, 0xCF),
+                    accent: rgb(0x7A, 0xA2, 0xF7),
+                    warn: rgb(0xE0, 0xAF, 0x68),
+                    danger: rgb(0xF7, 0x76, 0x8E),
+                    dir: rgb(0xE0, 0xAF, 0x68),
+                    zip: rgb(0xBB, 0x9A, 0xF7),
+                    thumb: rgb(0x41, 0x48, 0x68),
+                    thumb_active: rgb(0x56, 0x5F, 0x89),
+                    bar_track: rgb(0x29, 0x2E, 0x42),
+                },
+            ),
             _ => (
-                // Default: Graphite ? calm neutral charcoal, 3-step surface hierarchy, zero neon
                 "graphite",
                 true,
                 ThemeColors {
@@ -218,8 +288,18 @@ impl AppConfig {
             colors,
             font_ui: "Segoe UI Variable Text".to_string(),
             font_mono: "Consolas".to_string(),
+            font_size: 13.5,
             row_height: 28.0,
             show_sidebar: true,
+            show_statusbar: true,
+            show_hidden: true,
+            single_click_open: false,
+            confirm_delete: true,
+            restore_session: true,
+            startup_dir: String::new(),
+            enable_usn_sync: true,
+            enable_mft_sizes: true,
+            copy_threads: 0,
         }
     }
 
@@ -247,8 +327,26 @@ impl AppConfig {
             match k {
                 "dark_titlebar" => cfg.is_dark = v.eq_ignore_ascii_case("true"),
                 "show_sidebar" => cfg.show_sidebar = v.eq_ignore_ascii_case("true"),
+                "show_statusbar" => cfg.show_statusbar = v.eq_ignore_ascii_case("true"),
+                "show_hidden" => cfg.show_hidden = v.eq_ignore_ascii_case("true"),
+                "single_click_open" => cfg.single_click_open = v.eq_ignore_ascii_case("true"),
+                "confirm_delete" => cfg.confirm_delete = v.eq_ignore_ascii_case("true"),
+                "restore_session" => cfg.restore_session = v.eq_ignore_ascii_case("true"),
+                "startup_dir" => cfg.startup_dir = v.to_string(),
+                "enable_usn_sync" => cfg.enable_usn_sync = v.eq_ignore_ascii_case("true"),
+                "enable_mft_sizes" => cfg.enable_mft_sizes = v.eq_ignore_ascii_case("true"),
+                "copy_threads" => {
+                    if let Ok(n) = v.parse::<usize>() {
+                        cfg.copy_threads = n.min(16);
+                    }
+                }
                 "font_ui" if !v.is_empty() => cfg.font_ui = v.to_string(),
                 "font_mono" if !v.is_empty() => cfg.font_mono = v.to_string(),
+                "font_size" => {
+                    if let Ok(sz) = v.parse::<f32>() {
+                        cfg.font_size = sz.clamp(10.0, 20.0);
+                    }
+                }
                 "row_height" => {
                     if let Ok(h) = v.parse::<f32>() {
                         cfg.row_height = h.clamp(22.0, 40.0);
@@ -295,13 +393,26 @@ impl AppConfig {
         }
         let body = format!(
             "# fastfm configuration\n\
-             # Presets: graphite, paper, obsidian, windy, nord, monochrome\n\
-             # Press Ctrl+Shift+T to cycle themes or F5 to reload after editing.\n\n\
+             # Presets: graphite, paper, obsidian, windy, nord, monochrome, gruvbox, tokyo\n\
+             # Press Ctrl+, for Settings, Ctrl+Shift+T to cycle themes, or F5 to reload.\n\n\
+             # Appearance\n\
              theme = \"{}\"\n\
              show_sidebar = {}\n\
+             show_statusbar = {}\n\
              row_height = {:.0}\n\
+             font_size = {:.1}\n\
              font_ui = \"{}\"\n\
              font_mono = \"{}\"\n\n\
+             # Behavior\n\
+             show_hidden = {}\n\
+             single_click_open = {}\n\
+             confirm_delete = {}\n\
+             restore_session = {}\n\
+             startup_dir = \"{}\"\n\n\
+             # Performance\n\
+             enable_usn_sync = {}\n\
+             enable_mft_sizes = {}\n\
+             copy_threads = {}\n\n\
              # Optional hex color overrides (uncomment any line to customize):\n\
              # bg_main = \"#1E1E21\"\n\
              # bg_sidebar = \"#1A1A1D\"\n\
@@ -310,7 +421,21 @@ impl AppConfig {
              # text = \"#E6E6EA\"\n\
              # dir = \"#D6A962\"\n\
              # zip = \"#B88A68\"\n",
-            self.theme_name, self.show_sidebar, self.row_height, self.font_ui, self.font_mono
+            self.theme_name,
+            self.show_sidebar,
+            self.show_statusbar,
+            self.row_height,
+            self.font_size,
+            self.font_ui,
+            self.font_mono,
+            self.show_hidden,
+            self.single_click_open,
+            self.confirm_delete,
+            self.restore_session,
+            self.startup_dir.replace('"', ""),
+            self.enable_usn_sync,
+            self.enable_mft_sizes,
+            self.copy_threads,
         );
         fs::write(&path, body).map_err(|e| format!("Cannot write config: {e}"))?;
         Ok(path)

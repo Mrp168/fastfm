@@ -1,0 +1,129 @@
+name: Release Windows (x64 + ARM64)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Optional version override for dry-run artifacts (e.g. 0.1.0)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build Windows ${{ matrix.arch }}
+    # Uses windows-latest for both x64 and ARM64 cross-compile so it works on both
+    # public and private repos. On a public repo, you can switch arm64 to windows-11-arm
+    # to also execute native ARM64 cargo test & --diag on ARM64 hardware.
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-pc-windows-msvc
+            runner: windows-latest
+          - arch: arm64
+            target: aarch64-pc-windows-msvc
+            runner: windows-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Configure Rust toolchain
+        shell: pwsh
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Ensure Inno Setup 6 is installed
+        shell: pwsh
+        run: |
+          $iscc = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Build portable ZIP and installer (${{ matrix.arch }})
+        shell: pwsh
+        run: |
+          $ver = "${{ inputs.version }}"
+          if ([string]::IsNullOrWhiteSpace($ver) -and "${{ github.ref_type }}" -eq "tag") {
+            $ver = "${{ github.ref_name }}".TrimStart('v')
+          }
+          if ([string]::IsNullOrWhiteSpace($ver)) {
+            .\scripts\build-release.ps1 -Arch ${{ matrix.arch }} -SkipDiag
+          } else {
+            .\scripts\build-release.ps1 -Arch ${{ matrix.arch }} -Version $ver -SkipDiag
+          }
+
+      - name: Run diagnostics (report-only on headless CI)
+        if: matrix.arch == 'x64'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          Start-Process -FilePath ".\target\${{ matrix.target }}\release\fastfm.exe" -ArgumentList "--diag" -NoNewWindow -Wait
+
+      - name: Upload ${{ matrix.arch }} artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: fastfm-windows-${{ matrix.arch }}
+          path: |
+            dist/fastfm-*-windows-${{ matrix.arch }}-portable.zip
+            dist/fastfm-*-windows-${{ matrix.arch }}-setup.exe
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: fastfm-windows-*
+          merge-multiple: true
+          path: dist
+
+      - name: Generate combined SHA256SUMS.txt
+        working-directory: dist
+        run: |
+          sha256sum fastfm-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload combined dry-run bundle
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v7
+        with:
+          name: fastfm-release-bundle
+          path: dist/*
+
+      - name: Publish GitHub Release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v3
+        with:
+          files: dist/*
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+          body: |
+            ### Downloads
+            - **Windows x64 (Intel / AMD):** `*-windows-x64-setup.exe` (Installer) or `*-windows-x64-portable.zip` (Portable)
+            - **Windows ARM64 (Snapdragon / WoA):** `*-windows-arm64-setup.exe` (Installer) or `*-windows-arm64-portable.zip` (Portable)
+            - **Checksums:** `SHA256SUMS.txt`
+
+            ### Notes
+            - The installer installs per-user by default (`%LOCALAPPDATA%\Programs\fastfm`, no Administrator privileges required) and cleanly reverts any Explorer/Win+E integration on uninstall.
+
