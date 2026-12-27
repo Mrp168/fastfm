@@ -42,23 +42,64 @@ Notes from tuning, for the curious:
 
 ## How it compares
 
-Opening a folder with 100,000 files. fastfm figures are measured above on a
-Ryzen 7 9700X. Competitor figures are from each project's own published
-benchmarks on different hardware and with different methodology — they are
-shown for orientation, not as a same-machine head-to-head. A controlled
-same-machine comparison is planned.
+Every competitor figure below is taken from that project's own published
+benchmarks, checked on 2026-12-27, with its test machine and methodology
+noted. They were **not** measured on the same machine as fastfm, so treat
+this as orientation, not a controlled head-to-head — that is planned.
+Where two sources disagree, both are shown and the difference explained.
 
-| File manager | 100,000-file folder | RAM | Source |
+### Opening a folder with 100,000 files
+
+| File manager | Already running (warm) | Cold start | RAM with 100k listed | Measured on |
+| --- | --- | --- | --- | --- |
+| **fastfm** | **49 ms** | **71 ms** | 26 MB at first frame, ~94 MB peak incl. MFT index of all drives | Ryzen 7 9700X, 32 GB, Gen4 SSD (this repo) |
+| [rustyfiles](https://github.com/gelenmedya/rustyfiles) 1.1.5 | 101 ms | 237 ms | 52 MB warm / 63 MB cold | Ryzen 7 9800X3D, 32 GB, NVMe, Win11 (their README, 2026-12-08) |
+| [Arke](https://github.com/Koimsurai/Arke) 0.12 | 111 ms | 362 ms | 73 MB warm / 66 MB cold | same machine, measured by rustyfiles (their README) |
+| Arke (own measurement) | — | ~700 ms | 128 MB | Intel i9-13900, 64 GB, Samsung 990 PRO, Win11 (Arke README) |
+| Windows File Explorer | — | 1,148 ms | 87 MB | Ryzen 7 9800X3D (rustyfiles' measurement) |
+| Windows File Explorer | — | 2–3 s | — | i9-13900 (Arke's measurement) |
+
+Why Arke has two numbers: Arke times a cold start "until the window stopped
+changing" (median of three after warm-up), which includes icon/thumbnail
+settling; rustyfiles times to a settled list with its own speed test. Both
+are published by their authors; neither is wrong, they measure different
+endpoints. fastfm times cold start to first data frame, with icons loading
+asynchronously afterwards.
+
+### File operations
+
+| Operation | fastfm | rustyfiles | Arke | Windows Explorer |
+| --- | --- | --- | --- | --- |
+| Copy 10,000 small files | 0.80 s median → secondary Gen4 SSD, 2 threads (1.72 s → system drive) | 1.0 s, NVMe to NVMe | not published | 17.0 s (rustyfiles' measurement) |
+| Send 20,000 files to Recycle Bin | not yet benchmarked | 0.02 s | 0.2 s (2.48 GB) | 2.3 s (rustyfiles) / 47.3 s (Arke) |
+| Whole-disk index build | MFT size index: 1.44M files in ~1.3–1.6 s (background) | name index, incremental via NTFS journal | ~4M files in ~10 s, ~130 MB after | — |
+
+Small-file copy is bound by file creation (NTFS metadata + antivirus), not
+data transfer: on the fastfm test machine the same copy took 0.80 s to a
+secondary drive and 1.72 s to the system drive, and 2 copy threads beat 16
+on both. Reproduce with `fastfm.exe --bench-threads`.
+
+### Design
+
+| | fastfm | rustyfiles | Arke |
 | --- | --- | --- | --- |
-| **fastfm** | **49 ms warm / 71 ms cold** | 7–11 MB at startup | this repo, `--diag` |
-| [rustyfiles](https://github.com/gelenmedya/rustyfiles) | 101 ms warm / 237 ms cold | — | their README, Ryzen 7 9800X3D |
-| [Arke](https://github.com/Koimsurai/Arke) | ~700 ms | 128 MB | their README |
-| Windows File Explorer | 1.15 s (rustyfiles' measurement) to 2–3 s (Arke's measurement) | — | as reported by the projects above |
+| Language / UI | Rust, raw Win32 + GDI, no UI framework | Rust, GPUI | Rust, GPUI |
+| Platforms | Windows x64 | Windows, macOS | Windows |
+| Download size | 1.4 MB portable zip (3.2 MB exe) | ~50 MB installer | single exe (see their releases) |
+| RAM at startup | 7–11 MB | ~32 MB (1 tab) | — |
+| License | MIT | MIT | AGPL-3.0 |
+| Live updates | NTFS USN journal | NTFS change journal | NTFS change journal |
+| Folder sizes | MFT index | name index | MFT index service |
+| Archives as folders | zip, multipart | yes, own engine | yes |
+| Preview | Quick Look style | Space preview | previews |
 
-Copying 10,000 small files: fastfm 0.80 s median to a secondary Gen4 SSD
-(2 threads); rustyfiles publishes 1.0 s on its test machine. Small-file copy
-is bound by file creation and antivirus, so drive and system matter as much
-as code — reproduce on your own machine with `fastfm.exe --bench-threads`.
+Sources: [rustyfiles README](https://github.com/gelenmedya/rustyfiles#how-fast)
+(measurements 2026-12-02 and 2026-12-08, Ryzen 7 9800X3D, 32 GB, NVMe,
+Windows 11; memory is private working set),
+[Arke README](https://github.com/Koimsurai/Arke#performance)
+(Intel i9-13900, 64 GB, Samsung 990 PRO, Windows 11, real-time antivirus on).
+fastfm figures: this repo, Ryzen 7 9700X, RTX 5070, 32 GB, Gen4 SSD,
+elevated; reproduce with `--diag` and `--bench-threads`.
 
 ## Features
 
