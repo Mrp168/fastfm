@@ -1,8 +1,6 @@
 <div align="center">
 
-# fastfm
-
-**The folder is already there.**
+![fastfm — The folder is already there.](docs/cover.jpg)
 
 A native Windows file manager in Rust, drawn directly with Win32 + GDI.
 No UI framework. No Electron. No webview. A 3.2 MB exe that idles at 7–11 MB of RAM.
