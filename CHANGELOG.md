@@ -4,6 +4,22 @@ All notable changes to fastfm are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once 1.0 ships.
 
+## [0.1.0] - 2026-12-28
+
+First stable release.
+
+### Added
+- Inno Setup installer alongside the portable ZIP
+- Windows ARM64 builds — native, not emulated
+- Automated release CI: releases are built publicly by GitHub Actions from the tagged source
+- Settings UI
+- Win+E hook
+- `--diag` per-component RAM breakdown
+
+### Fixed
+- Session diag test on CI (save/restore no longer needs the session lock)
+- Shell and icon fixes
+
 ## [0.1.0-beta.1] — 2026-12-27
 
 First public beta.
