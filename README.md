@@ -40,6 +40,26 @@ Notes from tuning, for the curious:
 - `CopyFileExW` was not faster than the manual NtCreateFile loop, so the manual
   loop stayed.
 
+## How it compares
+
+Opening a folder with 100,000 files. fastfm figures are measured above on a
+Ryzen 7 9700X. Competitor figures are from each project's own published
+benchmarks on different hardware and with different methodology — they are
+shown for orientation, not as a same-machine head-to-head. A controlled
+same-machine comparison is planned.
+
+| File manager | 100,000-file folder | RAM | Source |
+| --- | --- | --- | --- |
+| **fastfm** | **49 ms warm / 71 ms cold** | 7–11 MB at startup | this repo, `--diag` |
+| [rustyfiles](https://github.com/gelenmedya/rustyfiles) | 101 ms warm / 237 ms cold | — | their README, Ryzen 7 9800X3D |
+| [Arke](https://github.com/Koimsurai/Arke) | ~700 ms | 128 MB | their README |
+| Windows File Explorer | 1.15 s (rustyfiles' measurement) to 2–3 s (Arke's measurement) | — | as reported by the projects above |
+
+Copying 10,000 small files: fastfm 0.80 s median to a secondary Gen4 SSD
+(2 threads); rustyfiles publishes 1.0 s on its test machine. Small-file copy
+is bound by file creation and antivirus, so drive and system matter as much
+as code — reproduce on your own machine with `fastfm.exe --bench-threads`.
+
 ## Features
 
 - Tabs with session restore
