@@ -11,6 +11,8 @@ tuned by measurement rather than guesswork.
 
 The result is a 3.2 MB exe (1.33 MB portable zip) that idles at 7–11 MB of RAM.
 
+![fastfm showing a home folder with instant folder sizes](docs/screenshot.png)
+
 ## Download
 
 **[Download fastfm v0.1.0-beta.1 (portable ZIP, 1.33 MB)](https://github.com/Mrp168/fastfm/releases/tag/v0.1.0-beta.1)** — no installer, just unzip and run `fastfm.exe`. Windows x64.
