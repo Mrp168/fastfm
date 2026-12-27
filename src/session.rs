@@ -273,14 +273,18 @@ impl SessionState {
 }
 
 pub fn run_session_self_test() -> (bool, String) {
-    let tmp = std::env::temp_dir().join(format!("fastfm_sess_{}.ini", std::process::id()));
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let tmp = std::env::temp_dir().join(format!("fastfm_sess_{}_{}.ini", std::process::id(), nanos));
     let d1 = std::env::temp_dir();
     let d2 = PathBuf::from(r"C:\__fastfm_nonexistent_tab__");
     let orig = SessionState {
-        win_x: Some(120),
-        win_y: Some(80),
-        win_w: 1440,
-        win_h: 900,
+        win_x: Some(80),
+        win_y: Some(60),
+        win_w: 800,
+        win_h: 600,
         maximized: true,
         sidebar_w: 260,
         split_ratio_pct: 62,
@@ -293,23 +297,28 @@ pub fn run_session_self_test() -> (bool, String) {
         active_tab: 0,
         tabs: vec![d1.clone(), d2],
     };
-    let saved = orig.save_to(&tmp).is_ok();
+    let save_res = orig.save_to(&tmp);
+    let saved = save_res.is_ok();
     let loaded = SessionState::load_from(&tmp);
     let _ = fs::remove_file(&tmp);
 
     let ok = saved
-        && loaded.win_w == 1440
-        && loaded.win_h == 900
+        && loaded.win_w == 800
+        && loaded.win_h == 600
         && loaded.maximized
         && loaded.sidebar_w == 260
         && loaded.split_ratio_pct == 62
         && loaded.tabs.len() == 1
         && loaded.tabs[0] == d1
         && loaded.active_tab == 0;
+    let err_note = match save_res {
+        Ok(()) => String::new(),
+        Err(e) => format!(" | save_err={e}"),
+    };
     (
         ok,
         format!(
-            "saved={saved} | geom={}x{} max={} | tabs={}/1",
+            "saved={saved} | geom={}x{} max={} | tabs={}/1{err_note}",
             loaded.win_w,
             loaded.win_h,
             loaded.maximized,
@@ -328,6 +337,7 @@ mod tests {
         assert!(ok, "session self-test failed: {detail}");
     }
 }
+
 
 
 
