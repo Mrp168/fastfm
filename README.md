@@ -7,8 +7,7 @@
 A native Windows file manager in Rust, drawn directly with Win32 + GDI.
 No UI framework. No Electron. No webview. A 3.2 MB exe that idles at 7–11 MB of RAM.
 
-[![Latest release](https://img.shields.io/github/v/release/Mrp168/fastfm?include_prereleases&label=download&color=2ea44f)](https://github.com/Mrp168/fastfm/releases)
-[![Downloads](https://img.shields.io/github/downloads/Mrp168/fastfm/total?color=2ea44f)](https://github.com/Mrp168/fastfm/releases)
+[![Version](https://img.shields.io/badge/version-v0.1.0--beta.1-2ea44f.svg)](https://github.com/Mrp168/fastfm/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey.svg)](#download)
 
