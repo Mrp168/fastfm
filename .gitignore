@@ -1,0 +1,4 @@
+/target
+/dist_share
+*.zip
+diag_report.txt
