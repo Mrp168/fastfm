@@ -69,8 +69,6 @@ Optional shell integration (Explorer context menu):
 
 Measured on the author's machine: Ryzen 7 9700X, RTX 5070, 32 GB RAM, Gen4 SSD, Windows, elevated for $MFT access (normal use does not require administrator rights). Your numbers will differ — run `fastfm.exe --diag` and `fastfm.exe --bench-threads` to measure on your own system. Copy tests are 5-run medians; small-file copy depends heavily on the destination drive and antivirus, so both a system drive (C:) and a secondary drive (D:) are shown.
 
-![Cold-start time to open a 100,000-file folder: fastfm 71 ms, rustyfiles 237 ms, Arke 362 ms, File Explorer 1,148 ms — different machines, see sources below](docs/benchmark-100k.png)
-
 | Test | Result |
 | --- | --- |
 | Open folder with 100,000 files (cold start → data) | 70.8 ms |
@@ -91,47 +89,69 @@ Notes from tuning, for the curious:
 
 ## How it compares
 
-Every competitor figure below is taken from that project's own published benchmarks, checked on 2026-12-27, with its test machine and methodology noted. They were **not** measured on the same machine as fastfm, so treat this as orientation, not a controlled head-to-head — that is planned. Where two sources disagree, both are shown and the difference explained.
+fastfm's real peer group is not framework file managers — it is the other
+**native, no-framework** ones. This section compares fastfm only against
+projects built the same way: raw Win32 (or a custom native renderer), no
+Electron, no WebView, no UI framework.
 
-### Opening a folder with 100,000 files
+**Read this first:** these are **not head-to-head results**. Every number
+below is each project's own published measurement, on its own hardware, with
+its own methodology and endpoint (time-to-data, time-to-window, enumeration
+only, and so on). They are shown side by side to give a sense of scale, not
+to declare a winner. "—" means the project does not publish that figure; we
+do not estimate other people's numbers. fastfm rows only include benchmarks
+we have actually run and published above.
 
-| File manager | Already running (warm) | Cold start | RAM with 100k listed | Measured on |
+### Measured performance (each project's own published numbers)
+
+| Project | Large-folder result (as published) | Memory (as published) | Small-file copy (as published) | Idle CPU |
 | --- | --- | --- | --- | --- |
-| **fastfm** | **49 ms** | **71 ms** | 26 MB at first frame, ~94 MB peak in that session (drives are indexed lazily on demand, so typical RAM stays lower) | Ryzen 7 9700X, 32 GB, Gen4 SSD (this repo) |
-| [rustyfiles](https://github.com/gelenmedya/rustyfiles) 1.1.5 | 101 ms | 237 ms | 52 MB warm / 63 MB cold | Ryzen 7 9800X3D, 32 GB, NVMe, Win11 (their README, 2026-12-08) |
-| [Arke](https://github.com/Koimsurai/Arke) 0.12 | 111 ms | 362 ms | 73 MB warm / 66 MB cold | same machine, measured by rustyfiles (their README) |
-| Arke (own measurement) | — | ~700 ms | 128 MB | Intel i9-13900, 64 GB, Samsung 990 PRO, Win11 (Arke README) |
-| Windows File Explorer | — | 1,148 ms | 87 MB | Ryzen 7 9800X3D (rustyfiles' measurement) |
-| Windows File Explorer | — | 2–3 s | — | i9-13900 (Arke's measurement) |
+| **fastfm** | 100,000 files: **49 ms warm / 71 ms cold** to data | **7–11 MB** at startup | 10,000 × 4 KB: **0.80 s** (D:) / 1.72 s (C:), median, 2 threads | 0% |
+| [WinRust](https://github.com/HuhDept/WinRust) (rust-explorer) | Folder window opens in 60 ms (not a 100k folder) | 46 MB for the whole shell (4 processes), not the file manager alone | 5,000 small files (~160 MB): 2.3 s, single run | ~0% |
+| [Flux](https://github.com/nikgeneburn/Flux) | Enumerate 200,000 items: 53–98 ms; sort 11–14 ms | 53 MB (System32) / 92 MB (200k folder), working set | — | ~0% |
+| [RustCommander](https://github.com/StasEdward/RustCommander) | Full listing of 100,000 files: 43.7–53.8 ms (core benchmark, warm cache, not time-to-paint) | ~25–27 MB working set after start | 2,000 × 4 KiB: 160 ms (C:→D:) / 522 ms (C:→C:), median of 3 | 0 ms over 5 s |
+| [Stillfeather](https://github.com/Pity0125/Stillfeather) | Read 100,000 files: 160 ms; sort 100,000 by name: 60 ms | 28 MB at launch (6 MB private); 41 MB after big folders | — | 0% over 30 s |
+| [FolioTrail](https://github.com/ayanamilmy/foliotrail) | Responsive window on a 100,000-file fixture: ~676 ms | ~151 MB RSS on that fixture | — | 0.0% |
+| [File Pilot](https://filepilot.tech) | — | — | — | — |
 
-Why Arke has two numbers: Arke times a cold start "until the window stopped changing" (median of three after warm-up), which includes icon/thumbnail settling; rustyfiles times to a settled list with its own speed test. Both are published by their authors; neither is wrong, they measure different endpoints. fastfm times cold start to first data frame, with icons loading asynchronously afterwards.
+Hardware and dates, as published: fastfm — Ryzen 7 9700X, 32 GB, Gen4 SSD,
+2026-12-27. WinRust — Windows 11 IoT Enterprise, RTX 4060 Laptop, NTFS,
+one-off measurements. Flux — busy desktop, 16 threads, release build.
+RustCommander — dev PC, 32 logical CPUs, NVMe, warm cache, 2026-12-07/08.
+Stillfeather — Intel Core Ultra 5 245KF, 32 GB, NVMe, Windows 11,
+2026-12-23/25. FolioTrail — i5-14500HX, Windows 11 diagnostic probe.
+File Pilot is closed source and does not publish comparable benchmarks.
 
-### File operations
+What this does and does not show: fastfm publishes the lowest startup memory
+in this group and a 100k-folder time in the same class as the fastest
+listings here — but endpoints differ (our number is cold/warm start to data;
+RustCommander's is a warm core listing; Flux enumerates twice the items), so
+treat all of it as scale, not ranking. A same-machine head-to-head is on our
+roadmap; until then, reproduce our numbers with `--diag` and `--bench`.
 
-| Operation | fastfm | rustyfiles | Arke | Windows Explorer |
-| --- | --- | --- | --- | --- |
-| Copy 10,000 small files | 0.80 s median → secondary Gen4 SSD, 2 threads (1.72 s → system drive) | 1.0 s, NVMe to NVMe | not published | 17.0 s (rustyfiles' measurement) |
-| Send 20,000 files to Recycle Bin | not yet benchmarked | 0.02 s | 0.2 s (2.48 GB) | 2.3 s (rustyfiles) / 47.3 s (Arke) |
-| Whole-disk index build | MFT size index: 1.44M files in ~1.3–1.6 s (background) | name index, incremental via NTFS journal | ~4M files in ~10 s, ~130 MB after | — |
+### Design and footprint
 
-Small-file copy is bound by file creation (NTFS metadata + antivirus), not data transfer: on the fastfm test machine the same copy took 0.80 s to a secondary drive and 1.72 s to the system drive, and 2 copy threads beat 16 on both. Reproduce with `fastfm.exe --bench-threads`.
+|  | fastfm | WinRust | Flux | RustCommander | Stillfeather | FolioTrail | File Pilot |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Stack | Rust, Win32 + GDI | Rust, Win32 | Rust, Win32 + Direct2D | Rust, Win32 | Rust, Win32 | Rust core, Win32 + Direct2D / AppKit | C, custom GPU renderer |
+| Download / binary size | 1.44 MB portable ZIP, 3.04 MB installer (x64) | File-manager binary 1,284 KB (inside one shell installer) | ~2 MB exe + bundled `7z.dll` | ~4.6 MB exe (2026-12-08 metrics; grows with archive codecs) | 3.4 MB main program | — | ~2.6 MB exe (v0.8.5, third-party inspection) |
+| Platforms | Windows x64 + ARM64 | Windows x64 (ARM64 CI artifacts) | Windows x64 | Windows x64 | Windows 11 x64 | Windows x64, macOS ARM64, Linux CLI | Windows x64 |
+| Installer + portable | Both | Installer (whole shell) | Install script / portable mode | Release ZIP | Installer | ZIP / package managers | Installer / standalone |
+| Archives as folders | ZIP, multipart | ZIP, 7z | ZIP, 7z, RAR, TAR, TAR.GZ | ZIP, 7z, TAR family, RAR (writable ZIP/7z/TAR) | — | ZIP, TAR, TGZ, 7z, ISO | — |
+| Folder sizes | NTFS MFT index, lazy per drive | Separate disk-analysis tool | Background, cached, hash-verified | On demand | Yes | — | — |
+| Live folder sync | NTFS USN journal | — | Change watcher | Watcher | — | — | Change notifications |
+| Undo / redo | Yes | — | Yes | Multi-rename undo | Yes | File-history restore | — |
+| Network behaviour | **None — no network code at all** | Auto-update checks | Optional update check | SSH browsing (by design) | Update check (can disable) | — | — |
+| License | MIT | MIT / Apache-2.0 | Not stated | MIT | GPL-3.0 | MIT | Proprietary |
 
-### Design
-
-| | fastfm | rustyfiles | Arke |
-| --- | --- | --- | --- |
-| Language / UI | Rust, raw Win32 + GDI, no UI framework | Rust, GPUI | Rust, GPUI |
-| Platforms | Windows x64 + ARM64 | Windows, macOS | Windows |
-| Download size | 1.44 MB x64 portable zip / 3.04 MB x64 installer; 1.36 MB ARM64 portable zip / 2.95 MB ARM64 installer (3.2 MB exe) | ~50 MB installer | single exe (see their releases) |
-| RAM at startup | 7–11 MB | ~32 MB (1 tab) | — |
-| License | MIT | MIT | AGPL-3.0 |
-| Live updates | NTFS USN journal | NTFS change journal | NTFS change journal |
-| Folder sizes | MFT index | name index | MFT index service |
-| Archives as folders | zip, multipart | yes, own engine | yes |
-| Preview | Quick Look style | Space preview | previews |
-
-Sources: [rustyfiles README](https://github.com/gelenmedya/rustyfiles#how-fast) (measurements 2026-12-02 and 2026-12-08, Ryzen 7 9800X3D, 32 GB, NVMe, Windows 11; memory is private working set), [Arke README](https://github.com/Koimsurai/Arke#performance) (Intel i9-13900, 64 GB, Samsung 990 PRO, Windows 11, real-time antivirus on). fastfm figures: this repo, Ryzen 7 9700X, RTX 5070, 32 GB, Gen4 SSD, elevated; reproduce with `--diag` and `--bench-threads`.
-
+Where the others are ahead, honestly: WinRust is a whole shell ecosystem
+with a large community; Flux and RustCommander support far more archive
+formats; FolioTrail also runs on macOS; Stillfeather has deeper Explorer
+takeover (including Open/Save dialogs); File Pilot's GPU renderer is more
+polished. Where fastfm stands out in this group: lowest published startup
+memory, native ARM64 installer + portable from day one, MFT folder sizes
+with USN live sync, and zero network code — nothing to disable because
+nothing phones home.
 ## Features
 
 - Tabs with session restore, split view
@@ -169,7 +189,7 @@ fastfm v0.1.0 is the first stable release, developed in the open. Known gaps, st
 
 - Windows x64 and ARM64 builds, as installer or portable ZIP
 - Unsigned binary (SmartScreen warning) until a signing certificate is in place
-- Recycle Bin speed not yet benchmarked; same-machine head-to-head vs rustyfiles/Arke planned, not done
+- Recycle Bin speed not yet benchmarked; same-machine head-to-head against other native file managers planned, not done
 - Benchmarks so far are from one machine — reports from HDD and low-end systems are especially welcome
 
 ## Build
