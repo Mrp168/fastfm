@@ -675,7 +675,7 @@ impl SettingsState {
                     mem_dc,
                     self.f_small,
                     c.muted,
-                    "Control Panel, Recycle Bin, and shell: paths pass through to explorer.exe.",
+                    "Control Panel, Network, and other shell: paths pass through to explorer.exe.",
                     Rect { left: cx, top: y, right: cx + cw, bottom: y + self.px(20.0) },
                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
                 );
@@ -1175,3 +1175,4 @@ pub fn open_settings_window(owner: HWND, cfg: &AppConfig) {
         SetForegroundWindow(hwnd);
     }
 }
+

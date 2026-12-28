@@ -224,6 +224,13 @@ impl SidebarData {
             }
         }
 
+        let rb_path = PathBuf::from(crate::recycle::RECYCLE_BIN_PATH);
+        quick.push(QuickItem {
+            label_utf16: "Recycle Bin".encode_utf16().collect(),
+            path_norm: norm_path(&rb_path),
+            path: rb_path,
+        });
+
         let mut drives = Vec::new();
         let mask = unsafe { GetLogicalDrives() };
         for i in 0..26u32 {
@@ -300,4 +307,5 @@ impl SidebarData {
         Self { quick, drives }
     }
 }
+
 

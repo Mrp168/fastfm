@@ -1,9 +1,10 @@
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use windows::Win32::Foundation::HWND;
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 
 pub const WM_APP_ICON_READY: u32 = 0x8000 + 4;
 
@@ -13,7 +14,8 @@ const SHGFI_USEFILEATTRIBUTES: u32 = 0x0000_0010;
 const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0000_0010;
 const FILE_ATTRIBUTE_NORMAL: u32 = 0x0000_0080;
 const DI_NORMAL: u32 = 0x0003;
-const MAX_PATH_ICONS: usize = 512;
+const MAX_PATH_ICONS: usize = 2048;
+const ICON_WORKERS: usize = 4;
 
 pub const DIR_ICON_KEY: [u8; 8] = [0xFF; 8];
 pub const GENERIC_FILE_KEY: [u8; 8] = [0u8; 8];
@@ -37,6 +39,13 @@ extern "system" {
         cbFileInfo: u32,
         uFlags: u32,
     ) -> usize;
+    fn ExtractIconExW(
+        lpszFile: *const u16,
+        nIconIndex: i32,
+        phiconLarge: *mut *mut c_void,
+        phiconSmall: *mut *mut c_void,
+        nIcons: u32,
+    ) -> u32;
 }
 
 #[link(name = "user32")]
@@ -113,6 +122,14 @@ pub fn needs_per_file_icon(key: [u8; 8]) -> bool {
     )
 }
 
+#[inline(always)]
+fn supports_direct_pe_extract(key: [u8; 8]) -> bool {
+    matches!(
+        &key,
+        b"exe\0\0\0\0\0" | b"ico\0\0\0\0\0" | b"scr\0\0\0\0\0" | b"cpl\0\0\0\0\0"
+    )
+}
+
 enum IconReq {
     Ext([u8; 8]),
     Path { path: PathBuf, fallback: [u8; 8] },
@@ -123,73 +140,59 @@ enum IconRes {
     Path { path: PathBuf, hicon: isize },
 }
 
+#[derive(Default)]
+struct IconQueue {
+    ext: VecDeque<[u8; 8]>,
+    paths: Vec<(PathBuf, [u8; 8])>,
+    idle: usize,
+    closed: bool,
+}
+
+struct IconShared {
+    hwnd_raw: usize,
+    queue: Mutex<IconQueue>,
+    cvar: Condvar,
+    results: Mutex<Vec<IconRes>>,
+    notify_pending: AtomicBool,
+}
+
 pub struct IconCache {
     map: HashMap<[u8; 8], Option<isize>>,
     path_map: HashMap<PathBuf, Option<isize>>,
     path_order: VecDeque<PathBuf>,
-    req_tx: mpsc::Sender<IconReq>,
-    res_rx: mpsc::Receiver<IconRes>,
+    shared: Arc<IconShared>,
     resolved_count: usize,
 }
 
 impl IconCache {
     pub fn new(hwnd: HWND) -> Self {
-        let hwnd_raw = hwnd.0 as isize;
-        let (req_tx, req_rx) = mpsc::channel::<IconReq>();
-        let (res_tx, res_rx) = mpsc::channel::<IconRes>();
+        let shared = Arc::new(IconShared {
+            hwnd_raw: hwnd.0 as usize,
+            queue: Mutex::new(IconQueue::default()),
+            cvar: Condvar::new(),
+            results: Mutex::new(Vec::with_capacity(64)),
+            notify_pending: AtomicBool::new(false),
+        });
 
-        std::thread::Builder::new()
-            .name("fastfm-icons".into())
-            .spawn(move || {
-                let mut com_ready = false;
-                while let Ok(first) = req_rx.recv() {
-                    if !com_ready {
-                        unsafe {
-                            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-                        }
-                        com_ready = true;
-                    }
-                    let mut batch = Vec::with_capacity(24);
-                    batch.push(first);
-                    while batch.len() < 24 {
-                        match req_rx.try_recv() {
-                            Ok(more) => batch.push(more),
-                            Err(_) => break,
-                        }
-                    }
-
-                    let mut any = false;
-                    for req in batch {
-                        match req {
-                            IconReq::Ext(key) => {
-                                let hicon = fetch_shell_icon(key);
-                                let _ = res_tx.send(IconRes::Ext { key, hicon });
-                                any = true;
-                            }
-                            IconReq::Path { path, fallback } => {
-                                let hicon = fetch_path_icon(&path, fallback);
-                                let _ = res_tx.send(IconRes::Path { path, hicon });
-                                any = true;
-                            }
-                        }
-                    }
-                    if any {
-                        unsafe {
-                            PostMessageW(hwnd_raw as *mut c_void, WM_APP_ICON_READY, 0, 0);
-                        }
-                    }
-                }
-            })
-            .expect("failed to spawn icon worker");
-
-        Self {
-            map: HashMap::with_capacity(64),
-            path_map: HashMap::with_capacity(128),
-            path_order: VecDeque::with_capacity(MAX_PATH_ICONS + 16),
-            req_tx,
-            res_rx,
-            resolved_count: 0,
+        for i in 0..ICON_WORKERS {
+            let s = Arc::clone(&shared);
+            std::thread::Builder::new()
+                .name(format!("fastfm-icons-{i}"))
+                .spawn(move || icon_worker_loop(s))
+                .expect("failed to spawn icon worker");
         }
+
+        let mut cache = Self {
+            map: HashMap::with_capacity(64),
+            path_map: HashMap::with_capacity(256),
+            path_order: VecDeque::with_capacity(MAX_PATH_ICONS + 16),
+            shared,
+            resolved_count: 0,
+        };
+        // Pre-warm folder and generic file icons immediately
+        let _ = cache.get_or_request(DIR_ICON_KEY);
+        let _ = cache.get_or_request(GENERIC_FILE_KEY);
+        cache
     }
 
     #[inline]
@@ -204,7 +207,14 @@ impl IconCache {
             });
         }
         self.map.insert(key, None);
-        let _ = self.req_tx.send(IconReq::Ext(key));
+        let wake = {
+            let mut q = self.shared.queue.lock().unwrap();
+            q.ext.push_back(key);
+            q.idle > 0
+        };
+        if wake {
+            self.shared.cvar.notify_one();
+        }
         None
     }
 
@@ -221,10 +231,14 @@ impl IconCache {
         let owned = path.to_path_buf();
         self.path_map.insert(owned.clone(), None);
         self.path_order.push_back(owned.clone());
-        let _ = self.req_tx.send(IconReq::Path {
-            path: owned,
-            fallback,
-        });
+        let wake = {
+            let mut q = self.shared.queue.lock().unwrap();
+            q.paths.push((owned, fallback));
+            q.idle > 0
+        };
+        if wake {
+            self.shared.cvar.notify_one();
+        }
         self.evict_old_path_icons();
         self.get_or_request(fallback)
     }
@@ -244,13 +258,20 @@ impl IconCache {
     }
 
     pub fn drain_ready(&mut self) -> usize {
+        self.shared.notify_pending.store(false, Ordering::Release);
+        let batch = {
+            let mut res = self.shared.results.lock().unwrap();
+            std::mem::take(&mut *res)
+        };
         let mut added = 0usize;
-        while let Ok(res) = self.res_rx.try_recv() {
+        for res in batch {
             match res {
                 IconRes::Ext { key, hicon } => {
                     if let Some(Some(prev)) = self.map.insert(key, Some(hicon)) {
                         if prev != 0 && prev != hicon {
-                            unsafe { DestroyIcon(prev as *mut c_void); }
+                            unsafe {
+                                DestroyIcon(prev as *mut c_void);
+                            }
                         }
                     }
                     added += 1;
@@ -260,14 +281,18 @@ impl IconCache {
                     if let Some(slot) = self.path_map.get_mut(&path) {
                         if let Some(prev) = *slot {
                             if prev != 0 && prev != hicon {
-                                unsafe { DestroyIcon(prev as *mut c_void); }
+                                unsafe {
+                                    DestroyIcon(prev as *mut c_void);
+                                }
                             }
                         }
                         *slot = Some(hicon);
                         added += 1;
                         self.resolved_count += 1;
                     } else if hicon != 0 {
-                        unsafe { DestroyIcon(hicon as *mut c_void); }
+                        unsafe {
+                            DestroyIcon(hicon as *mut c_void);
+                        }
                     }
                 }
             }
@@ -287,18 +312,99 @@ impl IconCache {
 
 impl Drop for IconCache {
     fn drop(&mut self) {
+        {
+            let mut q = self.shared.queue.lock().unwrap();
+            q.closed = true;
+            q.ext.clear();
+            q.paths.clear();
+        }
+        self.shared.cvar.notify_all();
+
+        if let Ok(mut res) = self.shared.results.lock() {
+            for item in res.drain(..) {
+                let raw = match item {
+                    IconRes::Ext { hicon, .. } | IconRes::Path { hicon, .. } => hicon,
+                };
+                if raw != 0 {
+                    unsafe {
+                        DestroyIcon(raw as *mut c_void);
+                    }
+                }
+            }
+        }
         for slot in self.map.values() {
             if let Some(raw) = *slot {
                 if raw != 0 {
-                    unsafe { DestroyIcon(raw as *mut c_void); }
+                    unsafe {
+                        DestroyIcon(raw as *mut c_void);
+                    }
                 }
             }
         }
         for slot in self.path_map.values() {
             if let Some(raw) = *slot {
                 if raw != 0 {
-                    unsafe { DestroyIcon(raw as *mut c_void); }
+                    unsafe {
+                        DestroyIcon(raw as *mut c_void);
+                    }
                 }
+            }
+        }
+    }
+}
+
+fn icon_worker_loop(shared: Arc<IconShared>) {
+    let mut com_ready = false;
+
+    loop {
+        let req = {
+            let mut q = shared.queue.lock().unwrap();
+            loop {
+                if q.closed {
+                    if com_ready {
+                        unsafe {
+                            CoUninitialize();
+                        }
+                    }
+                    return;
+                }
+                if let Some(key) = q.ext.pop_front() {
+                    break IconReq::Ext(key);
+                }
+                if let Some((path, fallback)) = q.paths.pop() {
+                    break IconReq::Path { path, fallback };
+                }
+                q.idle += 1;
+                q = shared.cvar.wait(q).unwrap();
+                q.idle -= 1;
+            }
+        };
+
+        if !com_ready {
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            }
+            com_ready = true;
+        }
+
+        let res = match req {
+            IconReq::Ext(key) => IconRes::Ext {
+                key,
+                hicon: fetch_shell_icon(key),
+            },
+            IconReq::Path { path, fallback } => {
+                let hicon = fetch_path_icon(&path, fallback);
+                IconRes::Path { path, hicon }
+            }
+        };
+
+        {
+            let mut out = shared.results.lock().unwrap();
+            out.push(res);
+        }
+        if !shared.notify_pending.swap(true, Ordering::AcqRel) {
+            unsafe {
+                PostMessageW(shared.hwnd_raw as *mut c_void, WM_APP_ICON_READY, 0, 0);
             }
         }
     }
@@ -311,6 +417,17 @@ fn fetch_path_icon(path: &Path, fallback: [u8; 8]) -> isize {
         .encode_wide()
         .chain(std::iter::once(0))
         .collect();
+
+    // Fast path: direct PE/ICO resource extraction bypasses Shell namespace/overlay handlers
+    if supports_direct_pe_extract(fallback) {
+        let mut small: *mut c_void = std::ptr::null_mut();
+        let extracted =
+            unsafe { ExtractIconExW(wide.as_ptr(), 0, std::ptr::null_mut(), &mut small, 1) };
+        if extracted > 0 && extracted != u32::MAX && !small.is_null() {
+            return small as isize;
+        }
+    }
+
     let mut info = ShFileInfoW {
         h_icon: std::ptr::null_mut(),
         i_icon: 0,

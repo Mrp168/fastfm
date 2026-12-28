@@ -137,7 +137,7 @@ impl DirListing {
             };
         }
 
-        let ord = match key {
+        let primary = match key {
             SortKey::Name => cmp_utf16_ascii_ci(self.name_of(a), self.name_of(b)),
             SortKey::Size => unsafe {
                 self.sizes
@@ -151,7 +151,12 @@ impl DirListing {
             },
         };
 
-        if ascending { ord } else { ord.reverse() }
+        let ord = if ascending { primary } else { primary.reverse() };
+        if ord == Ordering::Equal && key != SortKey::Name {
+            cmp_utf16_ascii_ci(self.name_of(a), self.name_of(b))
+        } else {
+            ord
+        }
     }
 
     pub fn sort_view(&mut self, key: SortKey, ascending: bool) {
@@ -304,5 +309,6 @@ fn merge_two<F: Fn(u32, u32) -> Ordering>(left: &[u32], right: &[u32], out: &mut
         out[k..].copy_from_slice(&right[j..]);
     }
 }
+
 
 

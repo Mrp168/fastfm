@@ -24,7 +24,12 @@ const INVALID_FILE_ATTRIBUTES: u32 = u32::MAX;
 const FILE_DIRECTORY_INFORMATION_CLASS: u32 = 1;
 const STATUS_NO_MORE_FILES: i32 = 0x8000_0006u32 as i32;
 const FSCTL_GET_NTFS_VOLUME_DATA: u32 = 0x0009_0064;
-const MAX_CACHE_ENTRIES: usize = 16_384;
+const MAX_CACHE_ENTRIES: usize = 65_536;
+const FAST_PASS_BUDGET: usize = 48;
+const SUB_TOP_YIELD_BUDGET: usize = 16;
+const CACHE_CHECK_MAX_DEPTH: u16 = 3;
+const SUBDIR_CACHE_MIN_DIRS: usize = 16;
+const SUBDIR_CACHE_MIN_FILES: usize = 64;
 const MAX_MFT_RECORDS: usize = 20_000_000;
 const LIVE_EMIT_INTERVAL_MS: u64 = 75;
 const NO_PARENT: u32 = u32::MAX;
@@ -157,6 +162,7 @@ struct DirTask {
     path_u16: Vec<u16>,
     acc: Arc<FolderAcc>,
     is_root: bool,
+    depth: u16,
 }
 
 struct MftWaiter {
@@ -167,7 +173,7 @@ struct MftWaiter {
 #[derive(Default)]
 struct WorkQueue {
     top: VecDeque<DirTask>,
-    sub: Vec<DirTask>,
+    sub: VecDeque<DirTask>,
 }
 
 // --- Compact WizTree-Style NTFS Volume Directory Size Index ---
@@ -253,9 +259,12 @@ struct Shared {
     hwnd_raw: usize,
     queue: Mutex<WorkQueue>,
     cvar: Condvar,
+    idle_workers: AtomicUsize,
+    top_len: AtomicUsize,
     results: Mutex<Vec<DirSizeResult>>,
     notify_pending: AtomicBool,
-    cache: Mutex<HashMap<String, (u64, bool)>>,
+    cache: std::sync::RwLock<HashMap<String, (u64, bool)>>,
+    cache_non_empty: AtomicBool,
     mft: Mutex<MftStore>,
 }
 
@@ -270,16 +279,19 @@ impl DirSizeWorker {
             hwnd_raw: hwnd.0 as usize,
             queue: Mutex::new(WorkQueue::default()),
             cvar: Condvar::new(),
+            idle_workers: AtomicUsize::new(0),
+            top_len: AtomicUsize::new(0),
             results: Mutex::new(Vec::with_capacity(64)),
             notify_pending: AtomicBool::new(false),
-            cache: Mutex::new(HashMap::with_capacity(512)),
+            cache: std::sync::RwLock::new(HashMap::with_capacity(1024)),
+            cache_non_empty: AtomicBool::new(false),
             mft: Mutex::new(MftStore::default()),
         });
 
         let threads = thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(4)
-            .clamp(4, 10);
+            .clamp(4, 16);
 
         for _ in 0..threads {
             let s = Arc::clone(&shared);
@@ -301,8 +313,9 @@ impl DirSizeWorker {
     }
 
     pub fn clear_cache(&self) {
-        if let Ok(mut c) = self.shared.cache.lock() {
+        if let Ok(mut c) = self.shared.cache.write() {
             c.clear();
+            self.shared.cache_non_empty.store(false, Ordering::Release);
         }
         if let Ok(mut m) = self.shared.mft.lock() {
             m.vols.retain(|_, v| matches!(v, MftVolState::Building));
@@ -313,9 +326,12 @@ impl DirSizeWorker {
     pub fn invalidate_scope(&self, dir: &Path) -> usize {
         let scope = norm_key(dir);
         mark_mft_dirty(&self.shared, dir, &scope);
-        if let Ok(mut c) = self.shared.cache.lock() {
+        if let Ok(mut c) = self.shared.cache.write() {
             let before = c.len();
             c.retain(|k, _| !key_affected_by_scope(k, &scope));
+            if c.is_empty() {
+                self.shared.cache_non_empty.store(false, Ordering::Release);
+            }
             return before - c.len();
         }
         0
@@ -324,9 +340,12 @@ impl DirSizeWorker {
     pub fn invalidate_self_and_ancestors(&self, dir: &Path) -> usize {
         let target = norm_key(dir);
         mark_mft_dirty(&self.shared, dir, &target);
-        if let Ok(mut c) = self.shared.cache.lock() {
+        if let Ok(mut c) = self.shared.cache.write() {
             let before = c.len();
             c.retain(|k, _| !is_same_or_under(&target, k));
+            if c.is_empty() {
+                self.shared.cache_non_empty.store(false, Ordering::Release);
+            }
             return before - c.len();
         }
         0
@@ -347,7 +366,7 @@ impl DirSizeWorker {
         let mut after_cache = Vec::new();
 
         {
-            let cache = self.shared.cache.lock().unwrap();
+            let cache = self.shared.cache.read().unwrap();
             for (entry_idx, path) in dirs {
                 let key = norm_key(&path);
                 if let Some(&(bytes, accessible)) = cache.get(&key) {
@@ -447,6 +466,7 @@ impl DirSizeWorker {
                         path_u16: build_extended_u16(&path),
                         acc,
                         is_root: true,
+                        depth: 0,
                     });
                 }
             }
@@ -477,6 +497,7 @@ impl DirSizeWorker {
                                         path_u16: build_extended_u16(&w.path),
                                         acc: w.acc,
                                         is_root: true,
+                                        depth: 0,
                                     });
                                 }
                             }
@@ -485,6 +506,7 @@ impl DirSizeWorker {
                                     path_u16: build_extended_u16(&w.path),
                                     acc: w.acc,
                                     is_root: true,
+                                    depth: 0,
                                 });
                             }
                         }
@@ -507,6 +529,7 @@ impl DirSizeWorker {
                     for task in fallback_tasks {
                         q.top.push_back(task);
                     }
+                    self.shared.top_len.store(q.top.len(), Ordering::Release);
                 }
                 self.shared.cvar.notify_all();
             }
@@ -621,6 +644,7 @@ fn finish_mft_build(shared: &Arc<Shared>, drive: char) {
                 path_u16: build_extended_u16(&w.path),
                 acc: w.acc,
                 is_root: true,
+                depth: 0,
             });
         }
     }
@@ -639,6 +663,7 @@ fn finish_mft_build(shared: &Arc<Shared>, drive: char) {
             for task in fallback {
                 q.top.push_back(task);
             }
+            shared.top_len.store(q.top.len(), Ordering::Release);
         }
         shared.cvar.notify_all();
     }
@@ -660,30 +685,138 @@ fn notify_ui(shared: &Shared) {
     }
 }
 
+struct LocalFrame {
+    path_u16: Vec<u16>,
+    depth: u16,
+    subtotal: u64,
+    sub_dirs: usize,
+    sub_files: usize,
+    accessible: bool,
+    spilled: bool,
+    children: Vec<Vec<u16>>,
+}
+
+fn norm_key_from_extended_u16(path_u16: &[u16]) -> String {
+    let slice = match path_u16.last() {
+        Some(&0) => &path_u16[..path_u16.len() - 1],
+        _ => path_u16,
+    };
+    let s = String::from_utf16_lossy(slice);
+    let stripped = if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
+        let mut out = String::with_capacity(unc.len() + 2);
+        out.push_str(r"\\");
+        out.push_str(unc);
+        out
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        s
+    };
+    stripped
+        .trim_end_matches(['\\', '/'])
+        .to_ascii_lowercase()
+}
+
+#[inline]
+fn flush_live_bytes(shared: &Shared, acc: &FolderAcc, delta: &mut u64, force_add: bool) {
+    if *delta == 0 {
+        return;
+    }
+    let now_ms = elapsed_ms_since_start();
+    let prev = acc.last_emit_ms.load(Ordering::Relaxed);
+    let due = now_ms.saturating_sub(prev) >= LIVE_EMIT_INTERVAL_MS;
+    if !force_add && !due {
+        return;
+    }
+    let add = std::mem::take(delta);
+    let running = acc.bytes.fetch_add(add, Ordering::AcqRel) + add;
+    if due
+        && acc
+            .last_emit_ms
+            .compare_exchange(prev, now_ms, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+        && !acc.finished.load(Ordering::Relaxed)
+        && !acc.cancel.load(Ordering::Relaxed)
+    {
+        {
+            let mut res = shared.results.lock().unwrap();
+            res.push(DirSizeResult {
+                tab_id: acc.tab_id,
+                gen: acc.gen,
+                entry_idx: acc.entry_idx,
+                bytes: running,
+                accessible: true,
+                is_final: false,
+            });
+        }
+        notify_ui(shared);
+    }
+}
+
+#[inline]
+fn flush_subdir_cache(shared: &Shared, entries: &mut Vec<(String, u64)>) {
+    if entries.is_empty() {
+        return;
+    }
+    if let Ok(mut cache) = shared.cache.write() {
+        if cache.len() + entries.len() >= MAX_CACHE_ENTRIES {
+            cache.clear();
+        }
+        for (k, bytes) in entries.drain(..) {
+            cache.insert(k, (bytes, true));
+        }
+        if !cache.is_empty() {
+            shared.cache_non_empty.store(true, Ordering::Release);
+        }
+    } else {
+        entries.clear();
+    }
+}
+
+#[inline]
+fn lookup_cached_u16(shared: &Shared, path_u16: &[u16]) -> Option<u64> {
+    if !shared.cache_non_empty.load(Ordering::Acquire) {
+        return None;
+    }
+    let key = norm_key_from_extended_u16(path_u16);
+    let cache = shared.cache.read().ok()?;
+    cache
+        .get(&key)
+        .and_then(|&(bytes, ok)| if ok { Some(bytes) } else { None })
+}
+
 fn worker_loop(shared: Arc<Shared>) {
     let mut buf = vec![0u64; 8192]; // 64 KB, 8-byte aligned
+    let mut frames: Vec<LocalFrame> = Vec::with_capacity(64);
+    let mut pending_cache: Vec<(String, u64)> = Vec::with_capacity(64);
 
     loop {
         let task = {
             let mut q = shared.queue.lock().unwrap();
             loop {
                 if let Some(t) = q.top.pop_front() {
+                    shared.top_len.store(q.top.len(), Ordering::Release);
                     break t;
                 }
-                if let Some(t) = q.sub.pop() {
+                if let Some(t) = q.sub.pop_front() {
                     break t;
                 }
+                shared.idle_workers.fetch_add(1, Ordering::AcqRel);
                 q = shared.cvar.wait(q).unwrap();
+                shared.idle_workers.fetch_sub(1, Ordering::AcqRel);
             }
         };
 
         let acc = task.acc;
+        let is_root = task.is_root;
         let active = !acc.cancel.load(Ordering::Relaxed) && !acc.finished.load(Ordering::Relaxed);
         if active {
-            let mut children = Vec::new();
-            let mut local_bytes = 0u64;
+            frames.clear();
+            pending_cache.clear();
+            let mut acc_delta = 0u64;
+            let mut scanned_dirs = 0usize;
 
-            let skip_scan = if task.is_root {
+            let skip_scan = if is_root {
                 let attrs = unsafe { GetFileAttributesW(task.path_u16.as_ptr()) };
                 if attrs == INVALID_FILE_ATTRIBUTES {
                     acc.accessible.store(false, Ordering::Relaxed);
@@ -696,62 +829,224 @@ fn worker_loop(shared: Arc<Shared>) {
             };
 
             if !skip_scan {
-                let mut local_files = 0usize;
-                let opened = scan_dir_nt(
-                    &task.path_u16,
-                    &mut buf,
-                    &mut local_bytes,
-                    &mut local_files,
-                    &mut children,
-                );
-                if !opened && task.is_root {
-                    acc.accessible.store(false, Ordering::Relaxed);
+                let mut hit_cached = false;
+                if !is_root && task.depth <= CACHE_CHECK_MAX_DEPTH {
+                    if let Some(cached_bytes) = lookup_cached_u16(&shared, &task.path_u16) {
+                        acc_delta = acc_delta.saturating_add(cached_bytes);
+                        hit_cached = true;
+                    }
+                }
+
+                if !hit_cached {
+                    let mut lb = 0u64;
+                    let mut lf = 0usize;
+                    let mut children = Vec::new();
+                    let opened = scan_dir_nt(
+                        &task.path_u16,
+                        &mut buf,
+                        &mut lb,
+                        &mut lf,
+                        &mut children,
+                    );
+                    if !opened && is_root {
+                        acc.accessible.store(false, Ordering::Relaxed);
+                    }
+                    acc_delta = acc_delta.saturating_add(lb);
+                    scanned_dirs += 1;
+
+                    if children.is_empty() {
+                        if !is_root
+                            && opened
+                            && (task.depth <= 2 || lf >= SUBDIR_CACHE_MIN_FILES)
+                        {
+                            pending_cache.push((norm_key_from_extended_u16(&task.path_u16), lb));
+                        }
+                    } else {
+                        children.reverse();
+                        frames.push(LocalFrame {
+                            path_u16: task.path_u16,
+                            depth: task.depth,
+                            subtotal: lb,
+                            sub_dirs: 0,
+                            sub_files: lf,
+                            accessible: opened,
+                            spilled: false,
+                            children,
+                        });
+                    }
                 }
             }
 
-            if local_bytes > 0 {
-                let running = acc.bytes.fetch_add(local_bytes, Ordering::Relaxed) + local_bytes;
-                let now_ms = elapsed_ms_since_start();
-                let prev = acc.last_emit_ms.load(Ordering::Relaxed);
-                if now_ms.saturating_sub(prev) >= LIVE_EMIT_INTERVAL_MS
-                    && acc
-                        .last_emit_ms
-                        .compare_exchange(prev, now_ms, Ordering::Relaxed, Ordering::Relaxed)
-                        .is_ok()
-                    && !acc.finished.load(Ordering::Relaxed)
-                    && !acc.cancel.load(Ordering::Relaxed)
-                {
+            while !frames.is_empty() {
+                if acc.cancel.load(Ordering::Relaxed) || acc.finished.load(Ordering::Relaxed) {
+                    frames.clear();
+                    pending_cache.clear();
+                    break;
+                }
+
+                if (scanned_dirs & 15) == 0 {
+                    flush_live_bytes(&shared, &acc, &mut acc_delta, false);
+                }
+
+                // Fast-pass yield: let remaining visible root folders get their quick scan first
+                let has_top = shared.top_len.load(Ordering::Relaxed) > 0;
+                let should_yield = has_top
+                    && ((is_root && scanned_dirs >= FAST_PASS_BUDGET)
+                        || (!is_root && scanned_dirs >= SUB_TOP_YIELD_BUDGET));
+
+                if should_yield {
+                    let mut spilled: Vec<DirTask> = Vec::new();
+                    for frame in frames.drain(..) {
+                        let child_depth = frame.depth.saturating_add(1);
+                        for child_u16 in frame.children.into_iter().rev() {
+                            spilled.push(DirTask {
+                                path_u16: child_u16,
+                                acc: Arc::clone(&acc),
+                                is_root: false,
+                                depth: child_depth,
+                            });
+                        }
+                    }
+                    if !spilled.is_empty() {
+                        acc.pending.fetch_add(spilled.len(), Ordering::AcqRel);
+                        {
+                            let mut q = shared.queue.lock().unwrap();
+                            if is_root {
+                                for t in spilled {
+                                    q.sub.push_back(t);
+                                }
+                            } else {
+                                for t in spilled.into_iter().rev() {
+                                    q.sub.push_front(t);
+                                }
+                            }
+                        }
+                        if shared.idle_workers.load(Ordering::Relaxed) > 0 {
+                            shared.cvar.notify_all();
+                        }
+                    }
+                    break;
+                }
+
+                // Opportunistic work-sharing: split shallowest frame only when other workers are idle
+                if shared.idle_workers.load(Ordering::Relaxed) > 0 {
+                    let flen = frames.len();
+                    let donor_idx = frames.iter().enumerate().position(|(idx, f)| {
+                        let min_keep = usize::from(idx + 1 == flen);
+                        f.children.len() > min_keep
+                    });
+                    if let Some(idx) = donor_idx {
+                        let min_keep = usize::from(idx + 1 == flen);
+                        let avail = frames[idx].children.len() - min_keep;
+                        let take = ((avail + 1) / 2).min(64);
+                        if take > 0 {
+                            let child_depth = frames[idx].depth.saturating_add(1);
+                            let split_at = frames[idx].children.len() - take;
+                            let mut spilled: Vec<DirTask> = Vec::with_capacity(take);
+                            for child_u16 in frames[idx].children.drain(split_at..) {
+                                spilled.push(DirTask {
+                                    path_u16: child_u16,
+                                    acc: Arc::clone(&acc),
+                                    is_root: false,
+                                    depth: child_depth,
+                                });
+                            }
+                            for f in &mut frames[..=idx] {
+                                f.spilled = true;
+                            }
+                            acc.pending.fetch_add(spilled.len(), Ordering::AcqRel);
+                            {
+                                let mut q = shared.queue.lock().unwrap();
+                                for t in spilled.into_iter().rev() {
+                                    q.sub.push_front(t);
+                                }
+                            }
+                            shared.cvar.notify_all();
+                        }
+                    }
+                }
+
+                let next_child = {
+                    let top = frames.last_mut().unwrap();
+                    top.children
+                        .pop()
+                        .map(|c| (c, top.depth.saturating_add(1)))
+                };
+
+                if let Some((child_u16, child_depth)) = next_child {
+                    if child_depth <= CACHE_CHECK_MAX_DEPTH {
+                        if let Some(cached_bytes) = lookup_cached_u16(&shared, &child_u16) {
+                            acc_delta = acc_delta.saturating_add(cached_bytes);
+                            let top = frames.last_mut().unwrap();
+                            top.subtotal = top.subtotal.saturating_add(cached_bytes);
+                            top.sub_dirs += 1;
+                            continue;
+                        }
+                    }
+
+                    let mut lb = 0u64;
+                    let mut lf = 0usize;
+                    let mut grand = Vec::new();
+                    let opened = scan_dir_nt(&child_u16, &mut buf, &mut lb, &mut lf, &mut grand);
+                    acc_delta = acc_delta.saturating_add(lb);
+                    scanned_dirs += 1;
+
+                    if grand.is_empty() {
+                        let top = frames.last_mut().unwrap();
+                        top.subtotal = top.subtotal.saturating_add(lb);
+                        top.sub_dirs += 1;
+                        top.sub_files += lf;
+                        top.accessible &= opened;
+                        if opened && (child_depth <= 2 || lf >= SUBDIR_CACHE_MIN_FILES) {
+                            pending_cache.push((norm_key_from_extended_u16(&child_u16), lb));
+                            if pending_cache.len() >= 128 {
+                                flush_subdir_cache(&shared, &mut pending_cache);
+                            }
+                        }
+                    } else {
+                        grand.reverse();
+                        frames.push(LocalFrame {
+                            path_u16: child_u16,
+                            depth: child_depth,
+                            subtotal: lb,
+                            sub_dirs: 0,
+                            sub_files: lf,
+                            accessible: opened,
+                            spilled: false,
+                            children: grand,
+                        });
+                    }
+                } else {
+                    let done = frames.pop().unwrap();
+                    if let Some(parent) = frames.last_mut() {
+                        if done.spilled {
+                            parent.spilled = true;
+                        } else {
+                            parent.subtotal = parent.subtotal.saturating_add(done.subtotal);
+                            parent.sub_dirs += 1 + done.sub_dirs;
+                            parent.sub_files += done.sub_files;
+                            parent.accessible &= done.accessible;
+                        }
+                    }
+                    if !done.spilled
+                        && done.accessible
+                        && done.depth > 0
+                        && (done.depth <= 2
+                            || done.sub_dirs >= SUBDIR_CACHE_MIN_DIRS
+                            || done.sub_files >= SUBDIR_CACHE_MIN_FILES)
                     {
-                        let mut res = shared.results.lock().unwrap();
-                        res.push(DirSizeResult {
-                            tab_id: acc.tab_id,
-                            gen: acc.gen,
-                            entry_idx: acc.entry_idx,
-                            bytes: running,
-                            accessible: true,
-                            is_final: false,
-                        });
+                        pending_cache
+                            .push((norm_key_from_extended_u16(&done.path_u16), done.subtotal));
+                        if pending_cache.len() >= 128 {
+                            flush_subdir_cache(&shared, &mut pending_cache);
+                        }
                     }
-                    notify_ui(&shared);
                 }
             }
 
-            if !children.is_empty()
-                && !acc.cancel.load(Ordering::Relaxed)
-                && !acc.finished.load(Ordering::Relaxed)
-            {
-                acc.pending.fetch_add(children.len(), Ordering::AcqRel);
-                {
-                    let mut q = shared.queue.lock().unwrap();
-                    for child_path in children {
-                        q.sub.push(DirTask {
-                            path_u16: child_path,
-                            acc: Arc::clone(&acc),
-                            is_root: false,
-                        });
-                    }
-                }
-                shared.cvar.notify_all();
+            flush_live_bytes(&shared, &acc, &mut acc_delta, true);
+            if !acc.cancel.load(Ordering::Relaxed) {
+                flush_subdir_cache(&shared, &mut pending_cache);
             }
         }
 
@@ -763,11 +1058,13 @@ fn worker_loop(shared: Arc<Shared>) {
             let accessible = acc.accessible.load(Ordering::Acquire);
 
             if accessible {
-                let mut cache = shared.cache.lock().unwrap();
-                if cache.len() >= MAX_CACHE_ENTRIES {
-                    cache.clear();
+                if let Ok(mut cache) = shared.cache.write() {
+                    if cache.len() >= MAX_CACHE_ENTRIES {
+                        cache.clear();
+                    }
+                    cache.insert(acc.cache_key.clone(), (total, accessible));
+                    shared.cache_non_empty.store(true, Ordering::Release);
                 }
-                cache.insert(acc.cache_key.clone(), (total, accessible));
             }
 
             {
@@ -1716,6 +2013,17 @@ pub fn run_scoped_cache_self_test() -> (bool, String) {
     (scope_ok && root_ok, detail)
 }
 
+#[cfg(test)]
+mod dirsize_key_tests {
+    use super::*;
 
-
+    #[test]
+    fn test_norm_key_matches_extended_u16() {
+        for sample in [r"C:\", r"C:\Users\mahan\fastfm", r"\\server\share\folder"] {
+            let p = Path::new(sample);
+            let ext = build_extended_u16(p);
+            assert_eq!(norm_key_from_extended_u16(&ext), norm_key(p));
+        }
+    }
+}
 

@@ -54,6 +54,7 @@ const OP_TIMER_ID: usize = 1;
 const MARQUEE_TIMER_ID: usize = 3;
 const SEARCH_IDLE_TIMER_ID: usize = 4;
 const SMOOTH_SCROLL_TIMER_ID: usize = 5;
+const WM_APP_SHELL_OPEN_DONE: u32 = 0x8000 + 49;
 const WM_KILLFOCUS: u32 = 0x0008;
 const WM_CANCELMODE: u32 = 0x001F;
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -163,11 +164,18 @@ fn quick_access_glyph(label_utf16: &[u16]) -> u16 {
         "pictures" => 0xEB9F,
         "music" => 0xE8D6,
         "videos" => 0xE714,
+        "recycle bin" => 0xE74D,
         _ => 0xE8B7,
     }
 }
 
 fn parse_breadcrumbs(dir: &Path) -> Vec<(Vec<u16>, PathBuf)> {
+    if crate::recycle::is_recycle_bin_path(dir) {
+        return vec![(
+            "Recycle Bin".encode_utf16().collect(),
+            PathBuf::from(crate::recycle::RECYCLE_BIN_PATH),
+        )];
+    }
     let raw = dir.to_string_lossy();
     let trimmed = raw.trim_end_matches(['\\', '/']);
     if trimmed.is_empty() {
@@ -191,6 +199,7 @@ fn parse_breadcrumbs(dir: &Path) -> Vec<(Vec<u16>, PathBuf)> {
 const TAB_BAR_H: f32 = 36.0;
 const TOP_BAR_H: f32 = 44.0;
 const HEADER_H: f32 = 28.0;
+const RECYCLE_BAR_H: f32 = 36.0;
 const STATUS_H: f32 = 26.0;
 const SHELF_H: f32 = 42.0;
 static LIVE_ROW_H: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(28);
@@ -588,6 +597,12 @@ struct ShellOpenReport {
     error_msg: Option<String>,
 }
 
+struct ShellOpenOutcome {
+    ok: bool,
+    flash: Option<String>,
+    error_msg: Option<String>,
+}
+
 unsafe fn shell_exec_once(
     hwnd: *mut c_void,
     verb: *const u16,
@@ -936,6 +951,9 @@ impl Selection {
 }
 
 fn tab_title_from_path(path: &Path) -> Vec<u16> {
+    if crate::recycle::is_recycle_bin_path(path) {
+        return "Recycle Bin".encode_utf16().collect();
+    }
     let label = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -966,6 +984,8 @@ struct Tab {
     last_sort_ms: f64,
     last_syscalls: u64,
     is_zip: bool,
+    is_recycle: bool,
+    recycle_meta: Vec<crate::recycle::RecycleItemMeta>,
     dir_size_state: Vec<u8>,
     pending_dir: Option<PathBuf>,
     pending_push_history: bool,
@@ -999,6 +1019,8 @@ impl Tab {
             last_sort_ms: 0.0,
             last_syscalls: 0,
             is_zip: false,
+            is_recycle: false,
+            recycle_meta: Vec::new(),
             dir_size_state: Vec::new(),
             pending_dir: None,
             pending_push_history: false,
@@ -1055,6 +1077,9 @@ enum ToolbarHover {
     PcSearch,
     Split,
     Settings,
+    RecycleRestoreSel,
+    RecycleRestoreAll,
+    RecycleEmpty,
 }
 
 #[derive(Clone, Copy)]
@@ -1521,6 +1546,10 @@ struct AppState {
     hovered_tab: Option<usize>,
     hovered_sidebar: Option<SidebarTarget>,
     hovered_toolbar: ToolbarHover,
+    pressed_toolbar: ToolbarHover,
+    hovered_header: Option<(bool, SortKey)>,
+    pressed_header: Option<(bool, SortKey)>,
+    shell_open_results: std::sync::Arc<std::sync::Mutex<Vec<ShellOpenOutcome>>>,
     crumb_hits: Vec<(f32, f32, PathBuf, usize)>,
     dragging_thumb: bool,
     dragging_pane_right: bool,
@@ -1638,7 +1667,9 @@ impl AppState {
     fn start_smooth_scroll(&mut self) {
         if !self.smooth_scroll_active {
             self.smooth_scroll_active = true;
-            self.last_scroll_tick = Instant::now();
+            self.last_scroll_tick = Instant::now()
+                .checked_sub(Duration::from_millis(12))
+                .unwrap_or_else(Instant::now);
             unsafe {
                 SetTimer(self.hwnd.0, SMOOTH_SCROLL_TIMER_ID, 8, std::ptr::null());
             }
@@ -2078,8 +2109,47 @@ impl AppState {
         TAB_BAR_H + TOP_BAR_H
     }
 
-    fn pane_header_top(&self) -> f32 {
+    fn has_recycle_bar(&self) -> bool {
+        self.tab().is_recycle
+    }
+
+    fn recycle_bar_top(&self) -> f32 {
         self.body_top() + if self.is_split() { PANE_PATH_H } else { 0.0 }
+    }
+
+    fn recycle_bar_layout_dip(
+        &self,
+    ) -> Option<(
+        (f32, f32, f32, f32),
+        (f32, f32, f32, f32),
+        (f32, f32, f32, f32),
+        (f32, f32, f32, f32),
+    )> {
+        if !self.has_recycle_bar() {
+            return None;
+        }
+        let x1 = self.pane_left();
+        let x2 = self.pane_right();
+        if x2 - x1 < 220.0 {
+            return None;
+        }
+        let y1 = self.recycle_bar_top();
+        let y2 = y1 + RECYCLE_BAR_H;
+        let by1 = y1 + 6.0;
+        let by2 = y2 - 6.0;
+
+        let mut rx = x2 - 12.0;
+        let btn_empty = (rx - 124.0, by1, rx, by2);
+        rx -= 132.0;
+        let btn_restore_all = (rx - 92.0, by1, rx, by2);
+        rx -= 100.0;
+        let btn_restore_sel = (rx - 114.0, by1, rx, by2);
+
+        Some(((x1, y1, x2, y2), btn_restore_sel, btn_restore_all, btn_empty))
+    }
+
+    fn pane_header_top(&self) -> f32 {
+        self.recycle_bar_top() + if self.has_recycle_bar() { RECYCLE_BAR_H } else { 0.0 }
     }
 
     fn list_top(&self) -> f32 {
@@ -2294,6 +2364,13 @@ impl AppState {
             let tab = self.tab();
             if tab.is_zip {
                 None
+            } else if tab.is_recycle {
+                tab.sel
+                    .cursor
+                    .filter(|&c| c < tab.listing.view.len())
+                    .and_then(|cur| tab.recycle_meta.get(tab.listing.view[cur] as usize))
+                    .filter(|m| !m.is_dir)
+                    .map(|m| m.data_path.clone())
             } else if let Some(cur) = tab.sel.cursor.filter(|&c| c < tab.listing.view.len()) {
                 let idx = tab.listing.view[cur];
                 let name = String::from_utf16_lossy(tab.listing.name_of(idx));
@@ -3141,11 +3218,18 @@ impl AppState {
         if !preserve_view {
             self.save_current_folder_view();
         }
+        let target_is_recycle = crate::recycle::is_recycle_bin_path(&path);
         let remembered_sort = self.folder_sorts.get(&norm_path(&path)).copied();
         let tab = self.tab_mut();
         if let Some((sk, sa)) = remembered_sort {
             tab.sort_key = sk;
             tab.sort_asc = sa;
+        } else if target_is_recycle {
+            tab.sort_key = SortKey::Modified;
+            tab.sort_asc = false;
+        } else if tab.is_recycle {
+            tab.sort_key = SortKey::Name;
+            tab.sort_asc = true;
         }
         tab.pending_scan = true;
         tab.pending_dir = Some(path.clone());
@@ -3190,6 +3274,9 @@ impl AppState {
     }
 
     fn go_parent(&mut self) {
+        if self.tab().is_recycle {
+            return;
+        }
         let cur = self.tab().dir.clone();
         if let Some((zip_file, inner)) = split_archive_path(&cur) {
             if inner.is_empty() {
@@ -3350,7 +3437,14 @@ impl AppState {
     }
 
     fn do_copy_full_path(&mut self) {
-        let paths = self.selected_paths();
+        let paths = if self.tab().is_recycle {
+            self.selected_recycle_items()
+                .into_iter()
+                .map(|m| m.original_path)
+                .collect()
+        } else {
+            self.selected_paths()
+        };
         let text = if paths.is_empty() {
             self.tab().dir.to_string_lossy().into_owned()
         } else {
@@ -3715,13 +3809,37 @@ impl AppState {
                     t.last_sort_ms = payload.sort_ms;
                     t.last_syscalls = payload.syscalls;
                     t.is_zip = payload.is_zip;
+                    t.is_recycle = payload.is_recycle;
+                    t.recycle_meta = payload.recycle_meta;
                     t.dir_size_state.clear();
                     t.dir_size_state.resize(entry_len, 0);
 
-                    let dir_jobs: Vec<(u32, PathBuf)> = if !t.is_zip {
-                        (0..entry_len)
-                            .filter_map(|i| {
-                                let idx = i as u32;
+                    let dir_jobs: Vec<(u32, PathBuf)> = if t.is_recycle {
+                        t.listing
+                            .view
+                            .iter()
+                            .copied()
+                            .filter_map(|idx| {
+                                if t.listing.is_dir(idx) {
+                                    if t.listing.sizes[idx as usize] > 0 {
+                                        t.dir_size_state[idx as usize] = 1;
+                                        None
+                                    } else {
+                                        t.recycle_meta
+                                            .get(idx as usize)
+                                            .map(|m| (idx, m.data_path.clone()))
+                                    }
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect()
+                    } else if !t.is_zip {
+                        t.listing
+                            .view
+                            .iter()
+                            .copied()
+                            .filter_map(|idx| {
                                 if t.listing.is_dir(idx) {
                                     let name = String::from_utf16_lossy(t.listing.name_of(idx));
                                     Some((idx, t.dir.join(name)))
@@ -3749,10 +3867,12 @@ impl AppState {
                     }
 
                     if is_active_slot {
-                        let watch_dir = split_archive_path(&self.tab().dir)
-                            .and_then(|(z, _)| z.parent().map(|p| p.to_path_buf()))
-                            .unwrap_or_else(|| self.tab().dir.clone());
-                        self.watcher.watch(watch_dir);
+                        if !self.tab().is_recycle {
+                            let watch_dir = split_archive_path(&self.tab().dir)
+                                .and_then(|(z, _)| z.parent().map(|p| p.to_path_buf()))
+                                .unwrap_or_else(|| self.tab().dir.clone());
+                            self.watcher.watch(watch_dir);
+                        }
                         self.hovered_row = None;
                         self.last_error = None;
                         self.clamp_scroll();
@@ -4011,7 +4131,176 @@ impl AppState {
         }
     }
 
+    fn selected_recycle_items(&self) -> Vec<crate::recycle::RecycleItemMeta> {
+        let t = self.tab();
+        if !t.is_recycle {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for &idx in &t.listing.view {
+            if t.sel.contains(idx) {
+                if let Some(meta) = t.recycle_meta.get(idx as usize) {
+                    out.push(meta.clone());
+                }
+            }
+        }
+        if out.is_empty() {
+            if let Some(row) = t.sel.cursor {
+                if let Some(&idx) = t.listing.view.get(row) {
+                    if let Some(meta) = t.recycle_meta.get(idx as usize) {
+                        out.push(meta.clone());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn do_restore_recycle_selected(&mut self) {
+        let items = self.selected_recycle_items();
+        if items.is_empty() {
+            return;
+        }
+        let (ok_n, err_n, last_err) = crate::recycle::restore_items(&items);
+        if err_n == 0 {
+            self.last_error = None;
+            self.status_flash = Some(format!("Restored {ok_n} item(s)"));
+        } else {
+            self.status_flash = if ok_n > 0 {
+                Some(format!("Restored {ok_n} item(s), {err_n} failed"))
+            } else {
+                None
+            };
+            self.last_error = last_err;
+        }
+        self.refresh(false);
+    }
+
+    fn do_delete_recycle_selected(&mut self) {
+        let items = self.selected_recycle_items();
+        if items.is_empty() {
+            return;
+        }
+        let (ok_n, err_n, last_err) = crate::recycle::delete_items_permanently(&items);
+        if err_n == 0 {
+            self.last_error = None;
+            self.status_flash = Some(format!("Permanently deleted {ok_n} item(s)"));
+        } else {
+            self.status_flash = if ok_n > 0 {
+                Some(format!("Deleted {ok_n} item(s), {err_n} failed"))
+            } else {
+                None
+            };
+            self.last_error = last_err;
+        }
+        self.refresh(false);
+    }
+
+    fn do_restore_all_recycle(&mut self) {
+        let items = self.tab().recycle_meta.clone();
+        if items.is_empty() {
+            return;
+        }
+        let (ok_n, err_n, last_err) = crate::recycle::restore_items(&items);
+        if err_n == 0 {
+            self.last_error = None;
+            self.status_flash = Some(format!("Restored all {ok_n} item(s)"));
+        } else {
+            self.status_flash = if ok_n > 0 {
+                Some(format!("Restored {ok_n} item(s), {err_n} failed"))
+            } else {
+                None
+            };
+            self.last_error = last_err;
+        }
+        self.refresh(false);
+    }
+
+    fn spawn_recycle_open(&mut self, data_path: PathBuf, display_name: String) {
+        self.last_error = None;
+        self.status_flash = Some(format!("Opening recycled item: {display_name}..."));
+        self.refresh_status_text();
+        self.invalidate();
+
+        unsafe {
+            let _ = AllowSetForegroundWindow(u32::MAX);
+        }
+
+        let hwnd_raw = self.hwnd.0 as usize;
+        let out_q = std::sync::Arc::clone(&self.shell_open_results);
+        let _ = std::thread::Builder::new()
+            .name("fastfm-recycle-open".into())
+            .spawn(move || {
+                const MAX_TEMP_COPY_BYTES: u64 = 64 * 1024 * 1024;
+                let open_target = match std::fs::metadata(&data_path) {
+                    Ok(m) if m.len() <= MAX_TEMP_COPY_BYTES => {
+                        let preview_dir = std::env::temp_dir().join("fastfm_recycle_preview");
+                        let _ = std::fs::create_dir_all(&preview_dir);
+                        let safe_name: String = display_name
+                            .chars()
+                            .map(|c| if matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c })
+                            .collect();
+                        let tmp_path = preview_dir.join(if safe_name.is_empty() { "recycled_item" } else { &safe_name });
+                        if std::fs::copy(&data_path, &tmp_path).is_ok() {
+                            tmp_path
+                        } else {
+                            data_path.clone()
+                        }
+                    }
+                    _ => data_path.clone(),
+                };
+
+                let rep = open_path_with_shell(
+                    HWND(hwnd_raw as *mut c_void),
+                    &open_target,
+                    open_target.parent(),
+                    "recycle",
+                );
+                let outcome = if rep.ok {
+                    ShellOpenOutcome {
+                        ok: true,
+                        flash: Some(format!("Opened recycled copy: {display_name}")),
+                        error_msg: None,
+                    }
+                } else {
+                    ShellOpenOutcome {
+                        ok: false,
+                        flash: None,
+                        error_msg: rep.error_msg,
+                    }
+                };
+                if let Ok(mut q) = out_q.lock() {
+                    q.push(outcome);
+                }
+                unsafe {
+                    PostMessageW(hwnd_raw as *mut c_void, WM_APP_SHELL_OPEN_DONE, 0, 0);
+                }
+            });
+    }
+
+    fn do_empty_recycle_bin(&mut self) {
+        match crate::recycle::empty_recycle_bin(self.hwnd.0) {
+            Ok(true) => {
+                self.last_error = None;
+                self.status_flash = Some("Recycle Bin emptied".into());
+                self.refresh(false);
+            }
+            Ok(false) => {
+                self.refresh(false);
+            }
+            Err(e) => {
+                self.last_error = Some(e);
+                self.refresh_status_text();
+                self.invalidate();
+            }
+        }
+    }
+
     fn do_recycle_delete(&mut self) {
+        if self.tab().is_recycle {
+            self.do_delete_recycle_selected();
+            return;
+        }
         let targets = self.selected_paths();
         if targets.is_empty() {
             return;
@@ -4026,6 +4315,10 @@ impl AppState {
     }
 
     fn prompt_perm_delete(&mut self) {
+        if self.tab().is_recycle {
+            self.do_delete_recycle_selected();
+            return;
+        }
         let targets = self.selected_paths();
         if targets.is_empty() {
             return;
@@ -4284,7 +4577,7 @@ impl AppState {
             tab.sort_asc = !tab.sort_asc;
         } else {
             tab.sort_key = key;
-            tab.sort_asc = true;
+            tab.sort_asc = matches!(key, SortKey::Name);
         }
         let sk = tab.sort_key;
         let sa = tab.sort_asc;
@@ -4363,6 +4656,17 @@ impl AppState {
         let is_dir = t.listing.is_dir(idx);
         let cur_dir = t.dir.clone();
         let in_zip = t.is_zip;
+        if t.is_recycle {
+            if let Some(meta) = t.recycle_meta.get(idx as usize).cloned() {
+                if meta.is_dir {
+                    self.status_flash = None;
+                    self.navigate(meta.data_path, true);
+                } else {
+                    self.spawn_recycle_open(meta.data_path, meta.display_name);
+                }
+            }
+            return;
+        }
 
         if is_dir || is_zip_entry {
             self.status_flash = None;
@@ -4370,36 +4674,143 @@ impl AppState {
         } else if in_zip {
             if let Some((zip_file, inner_dir)) = split_archive_path(&cur_dir) {
                 let inner_file = if inner_dir.is_empty() {
-                    name
+                    name.clone()
                 } else {
                     format!("{inner_dir}/{name}")
                 };
-                match extract_single_to_temp(&zip_file, &inner_file) {
-                    Ok(temp_path) => {
-                        let rep = open_path_with_shell(self.hwnd, &temp_path, None, "zip");
-                        if rep.ok {
-                            self.last_error = None;
-                            self.status_flash = Some(format!("Opened from archive: {}", temp_path.display()));
-                        } else {
-                            self.last_error = rep.error_msg;
-                        }
-                    }
-                    Err(e) => self.last_error = Some(e),
-                }
-                self.refresh_status_text();
-                self.invalidate();
+                self.spawn_zip_extract_and_open(zip_file, inner_file, name);
             }
         } else {
-            let rep = open_path_with_shell(self.hwnd, &full, Some(&cur_dir), trigger);
-            if rep.ok {
-                self.last_error = None;
-                self.status_flash = Some(format!("Opened {} ({}, {:.1} ms)", name, rep.method, rep.elapsed_ms));
-            } else {
-                self.last_error = rep.error_msg;
-            }
-            self.refresh_status_text();
-            self.invalidate();
+            self.spawn_shell_open(full, Some(cur_dir), name, trigger.to_string());
         }
+    }
+
+    fn spawn_shell_open(
+        &mut self,
+        full: PathBuf,
+        work_dir: Option<PathBuf>,
+        label: String,
+        trigger: String,
+    ) {
+        self.last_error = None;
+        self.status_flash = Some(format!("Opening {label}..."));
+        self.refresh_status_text();
+        self.invalidate();
+
+        unsafe {
+            let _ = AllowSetForegroundWindow(u32::MAX);
+        }
+
+        let hwnd_raw = self.hwnd.0 as usize;
+        let out_q = std::sync::Arc::clone(&self.shell_open_results);
+        let _ = std::thread::Builder::new()
+            .name("fastfm-open".into())
+            .spawn(move || {
+                let rep = open_path_with_shell(
+                    HWND(hwnd_raw as *mut c_void),
+                    &full,
+                    work_dir.as_deref(),
+                    &trigger,
+                );
+                let outcome = if rep.ok {
+                    ShellOpenOutcome {
+                        ok: true,
+                        flash: Some(format!(
+                            "Opened {} ({}, {:.1} ms)",
+                            label, rep.method, rep.elapsed_ms
+                        )),
+                        error_msg: None,
+                    }
+                } else {
+                    ShellOpenOutcome {
+                        ok: false,
+                        flash: None,
+                        error_msg: rep.error_msg,
+                    }
+                };
+                if let Ok(mut q) = out_q.lock() {
+                    q.push(outcome);
+                }
+                unsafe {
+                    PostMessageW(hwnd_raw as *mut c_void, WM_APP_SHELL_OPEN_DONE, 0, 0);
+                }
+            });
+    }
+
+    fn spawn_zip_extract_and_open(&mut self, zip_file: PathBuf, inner_file: String, label: String) {
+        self.last_error = None;
+        self.status_flash = Some(format!("Extracting {label}..."));
+        self.refresh_status_text();
+        self.invalidate();
+
+        unsafe {
+            let _ = AllowSetForegroundWindow(u32::MAX);
+        }
+
+        let hwnd_raw = self.hwnd.0 as usize;
+        let out_q = std::sync::Arc::clone(&self.shell_open_results);
+        let _ = std::thread::Builder::new()
+            .name("fastfm-zip-open".into())
+            .spawn(move || {
+                let outcome = match extract_single_to_temp(&zip_file, &inner_file) {
+                    Ok(temp_path) => {
+                        let rep = open_path_with_shell(
+                            HWND(hwnd_raw as *mut c_void),
+                            &temp_path,
+                            None,
+                            "zip",
+                        );
+                        if rep.ok {
+                            ShellOpenOutcome {
+                                ok: true,
+                                flash: Some(format!(
+                                    "Opened from archive: {}",
+                                    temp_path.display()
+                                )),
+                                error_msg: None,
+                            }
+                        } else {
+                            ShellOpenOutcome {
+                                ok: false,
+                                flash: None,
+                                error_msg: rep.error_msg,
+                            }
+                        }
+                    }
+                    Err(e) => ShellOpenOutcome {
+                        ok: false,
+                        flash: None,
+                        error_msg: Some(e),
+                    },
+                };
+                if let Ok(mut q) = out_q.lock() {
+                    q.push(outcome);
+                }
+                unsafe {
+                    PostMessageW(hwnd_raw as *mut c_void, WM_APP_SHELL_OPEN_DONE, 0, 0);
+                }
+            });
+    }
+
+    fn on_shell_open_done(&mut self) {
+        let items = match self.shell_open_results.lock() {
+            Ok(mut q) => std::mem::take(&mut *q),
+            Err(_) => return,
+        };
+        if items.is_empty() {
+            return;
+        }
+        for item in items {
+            if item.ok {
+                self.last_error = None;
+                self.status_flash = item.flash;
+            } else {
+                self.status_flash = None;
+                self.last_error = item.error_msg;
+            }
+        }
+        self.refresh_status_text();
+        self.invalidate();
     }
 
     fn refresh_status_text(&mut self) {
@@ -4498,15 +4909,32 @@ impl AppState {
             } else {
                 String::new()
             };
-            let mode = if tab.is_zip { "Archive" } else { "Live" };
+            let recycle_orig = if tab.is_recycle && tab.sel.count <= 1 {
+                tab.sel
+                    .cursor
+                    .and_then(|r| tab.listing.view.get(r).copied())
+                    .and_then(|idx| tab.recycle_meta.get(idx as usize))
+                    .and_then(|m| m.original_path.parent())
+                    .map(|p| format!("  \u{00B7}  From: {}", p.display()))
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let mode = if tab.is_recycle {
+                "Recycle Bin"
+            } else if tab.is_zip {
+                "Archive"
+            } else {
+                "Live"
+            };
             right = format!(
                 "{:.1} ms  \u{00B7}  {:.1} MB  \u{00B7}  {}  \u{00B7}  {}",
                 tab.last_scan_ms, self.last_ram_mb, mode, self.config.theme_name
             );
             if shown == total {
-                format!("{total} items{sel_part}")
+                format!("{total} items{sel_part}{recycle_orig}")
             } else {
-                format!("{shown} of {total} items{sel_part}  \u{00B7}  Esc clears filter")
+                format!("{shown} of {total} items{sel_part}{recycle_orig}  \u{00B7}  Esc clears filter")
             }
         };
         self.status_utf16 = left.encode_utf16().collect();
@@ -4533,7 +4961,17 @@ impl AppState {
         let status_top = (h - self.status_height()).max(list_top);
         let list_bot = self.list_bottom().max(list_top);
         let shelf_layout = self.shelf_layout_dip();
-        let shelf_can_write = !self.tab().is_zip && !self.shelf_items.is_empty();
+        let shelf_can_write = !self.tab().is_zip && !self.tab().is_recycle && !self.shelf_items.is_empty();
+        let recycle_bar_layout = self.recycle_bar_layout_dip();
+        let (recycle_item_count, recycle_total_bytes, recycle_has_sel) = if recycle_bar_layout.is_some() {
+            let t = self.tab();
+            let count = t.listing.len();
+            let bytes: u64 = t.listing.sizes.iter().copied().sum();
+            let has_sel = count > 0 && (t.sel.count > 0 || t.sel.cursor.is_some());
+            (count, bytes, has_sel)
+        } else {
+            (0usize, 0u64, false)
+        };
         let shelf_drop_active = self
             .drop_state
             .as_ref()
@@ -4624,13 +5062,17 @@ impl AppState {
             let plus_y1 = s_px(6.0, scale);
             let plus_y2 = tab_bar_px - s_px(4.0, scale);
             let plus_hov = self.hovered_toolbar == ToolbarHover::NewTab;
-            if plus_hov {
+            let plus_prs = self.pressed_toolbar == ToolbarHover::NewTab;
+            if plus_prs {
+                draw_round_box(dc, plus_x1, plus_y1, plus_x2, plus_y2, r_pill, gdi.br_select, gdi.pen_accent);
+            } else if plus_hov {
                 fill_round_rect(dc, plus_x1, plus_y1, plus_x2, plus_y2, r_pill, gdi.br_hover);
             }
             SelectObject(dc, gdi.font_icon_sm);
-            SetTextColor(dc, if plus_hov { gdi.colors.text } else { gdi.colors.muted });
+            SetTextColor(dc, if plus_hov || plus_prs { gdi.colors.text } else { gdi.colors.muted });
             let plus_ch = [0xE710u16];
-            draw_text(dc, &plus_ch, plus_x1, plus_y1, plus_x2, plus_y2, DT_BASE | DT_CENTER);
+            let plus_dy = if plus_prs { 1 } else { 0 };
+            draw_text(dc, &plus_ch, plus_x1, plus_y1 + plus_dy, plus_x2, plus_y2 + plus_dy, DT_BASE | DT_CENTER);
 
             // --- 2. Calm Toolbar (Borderless Fluent Nav + Breadcrumb Bar + Filter + Actions) ---
             let body_top_px = s_px(body_top, scale);
@@ -4650,7 +5092,10 @@ impl AppState {
             for (bi, (glyph, enabled, hov_id)) in nav_items.iter().enumerate() {
                 let bx1 = s_px(8.0 + bi as f32 * (NAV_BTN_W + 2.0), scale);
                 let bx2 = bx1 + s_px(NAV_BTN_W, scale);
-                if *enabled && self.hovered_toolbar == *hov_id {
+                let is_prs = *enabled && self.pressed_toolbar == *hov_id;
+                if is_prs {
+                    draw_round_box(dc, bx1, nav_y1, bx2, nav_y2, r_pill, gdi.br_select, gdi.pen_accent);
+                } else if *enabled && self.hovered_toolbar == *hov_id {
                     fill_round_rect(dc, bx1, nav_y1, bx2, nav_y2, r_pill, gdi.br_hover);
                 }
                 SetTextColor(
@@ -4661,7 +5106,8 @@ impl AppState {
                         gdi.colors.text_cut
                     },
                 );
-                draw_text(dc, &[*glyph], bx1, nav_y1, bx2, nav_y2, DT_BASE | DT_CENTER);
+                let nav_dy = if is_prs { 1 } else { 0 };
+                draw_text(dc, &[*glyph], bx1, nav_y1 + nav_dy, bx2, nav_y2 + nav_dy, DT_BASE | DT_CENTER);
             }
 
             // Address / Breadcrumb Bar
@@ -4903,7 +5349,8 @@ impl AppState {
             );
             let search_open = self.focus == FocusMode::GlobalSearch;
             let search_hov = self.hovered_toolbar == ToolbarHover::PcSearch;
-            if search_open {
+            let search_prs = self.pressed_toolbar == ToolbarHover::PcSearch;
+            if search_open || search_prs {
                 draw_round_box(dc, px1, py1, px2, py2, r_pill, gdi.br_select, gdi.pen_accent);
             } else if search_hov {
                 fill_round_rect(dc, px1, py1, px2, py2, r_pill, gdi.br_hover);
@@ -4913,20 +5360,21 @@ impl AppState {
             SelectObject(dc, gdi.font_icon_sm);
             SetTextColor(
                 dc,
-                if search_open || search_hov {
+                if search_open || search_hov || search_prs {
                     gdi.colors.text
                 } else {
                     gdi.colors.muted
                 },
             );
             let s_ico = [0xE721u16];
+            let s_dy = if search_prs { 1 } else { 0 };
             draw_text(
                 dc,
                 &s_ico,
                 px1 + s_px(7.0, scale),
-                py1 + 1,
+                py1 + 1 + s_dy,
                 px1 + s_px(21.0, scale),
-                py2,
+                py2 + s_dy,
                 DT_BASE | DT_CENTER,
             );
             SelectObject(dc, gdi.font_status);
@@ -4936,9 +5384,9 @@ impl AppState {
                 dc,
                 &pc_lbl[..pc_len],
                 px1 + s_px(21.0, scale),
-                py1,
+                py1 + s_dy,
                 px2 - s_px(6.0, scale),
-                py2,
+                py2 + s_dy,
                 DT_BASE | DT_LEFT,
             );
 
@@ -4950,7 +5398,8 @@ impl AppState {
                 s_px(sb, scale),
             );
             let split_hov = self.hovered_toolbar == ToolbarHover::Split;
-            if is_split {
+            let split_prs = self.pressed_toolbar == ToolbarHover::Split;
+            if is_split || split_prs {
                 draw_round_box(dc, sx1, sy1, sx2, sy2, r_pill, gdi.br_select, gdi.pen_accent);
             } else if split_hov {
                 fill_round_rect(dc, sx1, sy1, sx2, sy2, r_pill, gdi.br_hover);
@@ -4960,7 +5409,7 @@ impl AppState {
             SelectObject(dc, gdi.font_status);
             SetTextColor(
                 dc,
-                if is_split || split_hov {
+                if is_split || split_hov || split_prs {
                     gdi.colors.text
                 } else {
                     gdi.colors.muted
@@ -4968,7 +5417,8 @@ impl AppState {
             );
             let mut sp_lbl = [0u16; 8];
             let sp_len = write_ascii_u16(&mut sp_lbl, b"Split");
-            draw_text(dc, &sp_lbl[..sp_len], sx1, sy1, sx2, sy2, DT_BASE | DT_CENTER);
+            let sp_dy = if split_prs { 1 } else { 0 };
+            draw_text(dc, &sp_lbl[..sp_len], sx1, sy1 + sp_dy, sx2, sy2 + sp_dy, DT_BASE | DT_CENTER);
 
             // Settings gear button (Ctrl+,)
             let (gx1, gy1, gx2, gy2) = (
@@ -4978,15 +5428,19 @@ impl AppState {
                 s_px(gb, scale),
             );
             let set_hov = self.hovered_toolbar == ToolbarHover::Settings;
-            if set_hov {
+            let set_prs = self.pressed_toolbar == ToolbarHover::Settings;
+            if set_prs {
+                draw_round_box(dc, gx1, gy1, gx2, gy2, r_pill, gdi.br_select, gdi.pen_accent);
+            } else if set_hov {
                 fill_round_rect(dc, gx1, gy1, gx2, gy2, r_pill, gdi.br_hover);
             } else {
                 draw_round_box(dc, gx1, gy1, gx2, gy2, r_pill, gdi.br_input, gdi.pen_border);
             }
             SelectObject(dc, gdi.font_icon);
-            SetTextColor(dc, if set_hov { gdi.colors.text } else { gdi.colors.muted });
+            SetTextColor(dc, if set_hov || set_prs { gdi.colors.text } else { gdi.colors.muted });
             let gear_glyph = [0xE713u16];
-            draw_text(dc, &gear_glyph, gx1, gy1 + 1, gx2, gy2, DT_BASE | DT_CENTER);
+            let g_dy = if set_prs { 1 } else { 0 };
+            draw_text(dc, &gear_glyph, gx1, gy1 + 1 + g_dy, gx2, gy2 + g_dy, DT_BASE | DT_CENTER);
 
             fill_rect(
                 dc,
@@ -5200,6 +5654,94 @@ impl AppState {
                 SelectClipRgn(dc, std::ptr::null_mut());
             }
 
+            // --- 3.5 Recycle Bin Top Action Bar ---
+            if let Some((bar_r, b_rsel, b_rall, b_empty)) = recycle_bar_layout {
+                let bx1 = s_px(bar_r.0, scale);
+                let by1 = s_px(bar_r.1, scale);
+                let bx2 = s_px(bar_r.2, scale);
+                let by2 = s_px(bar_r.3, scale);
+                let r_btn = s_px(5.0, scale);
+                fill_rect(dc, bx1, by1, bx2, by2, gdi.br_surface);
+                fill_rect(dc, bx1, by2 - 1, bx2, by2, gdi.br_border);
+
+                let item_count = recycle_item_count;
+                let total_bytes = recycle_total_bytes;
+                let mut sb_buf = [0u16; 24];
+                let sb_len = format_size_u16(total_bytes, &mut sb_buf);
+                let total_str = String::from_utf16_lossy(&sb_buf[..sb_len]);
+                let info_str = if item_count == 0 {
+                    "Recycle Bin is empty".to_string()
+                } else {
+                    format!("Recycle Bin  \u{00B7}  {item_count} item(s)  ({total_str})")
+                };
+                let info_u16: Vec<u16> = info_str.encode_utf16().collect();
+                SelectObject(dc, gdi.font_status);
+                SetTextColor(dc, gdi.colors.muted);
+                draw_text(
+                    dc,
+                    &info_u16,
+                    bx1 + s_px(12.0, scale),
+                    by1,
+                    s_px(b_rsel.0 - 8.0, scale),
+                    by2,
+                    DT_BASE | DT_LEFT,
+                );
+
+                let has_items = item_count > 0;
+                let has_sel = recycle_has_sel;
+                let btns = [
+                    (b_rsel, "Restore Selected", ToolbarHover::RecycleRestoreSel, has_sel, false),
+                    (b_rall, "Restore All", ToolbarHover::RecycleRestoreAll, has_items, false),
+                    (b_empty, "Empty Recycle Bin", ToolbarHover::RecycleEmpty, has_items, true),
+                ];
+                for (rect, lbl, kind, enabled, is_danger) in btns {
+                    let rx1 = s_px(rect.0, scale);
+                    let ry1 = s_px(rect.1, scale);
+                    let rx2 = s_px(rect.2, scale);
+                    let ry2 = s_px(rect.3, scale);
+                    let hov = enabled && self.hovered_toolbar == kind;
+                    let prs = enabled && self.pressed_toolbar == kind;
+                    if prs {
+                        draw_round_box(
+                            dc,
+                            rx1,
+                            ry1,
+                            rx2,
+                            ry2,
+                            r_btn,
+                            if is_danger { gdi.br_danger_bg } else { gdi.br_select },
+                            gdi.pen_accent,
+                        );
+                    } else if hov {
+                        fill_round_rect(
+                            dc,
+                            rx1,
+                            ry1,
+                            rx2,
+                            ry2,
+                            r_btn,
+                            if is_danger { gdi.br_danger_bg } else { gdi.br_hover },
+                        );
+                    } else {
+                        draw_round_box(dc, rx1, ry1, rx2, ry2, r_btn, gdi.br_input, gdi.pen_border);
+                    }
+                    SelectObject(dc, gdi.font_status);
+                    SetTextColor(
+                        dc,
+                        if !enabled {
+                            gdi.colors.muted
+                        } else if is_danger && (hov || prs) {
+                            gdi.colors.danger
+                        } else {
+                            gdi.colors.text
+                        },
+                    );
+                    let lbl_u16: Vec<u16> = lbl.encode_utf16().collect();
+                    let dy = if prs { 1 } else { 0 };
+                    draw_text(dc, &lbl_u16, rx1, ry1 + dy, rx2, ry2 + dy, DT_BASE | DT_CENTER);
+                }
+            }
+
             // --- 4-6. Single or Dual File Panes ---
             let rename_row = match self.focus {
                 FocusMode::InlineRename { row, .. } => Some(row),
@@ -5248,6 +5790,8 @@ impl AppState {
                 &self.inline_utf16,
                 left_drop_pane,
                 left_drop_row,
+                self.hovered_header.and_then(|(r, k)| if !r { Some(k) } else { None }),
+                self.pressed_header.and_then(|(r, k)| if !r { Some(k) } else { None }),
             );
 
             if let Some(rt) = &self.right_tab {
@@ -5281,6 +5825,8 @@ impl AppState {
                     &self.inline_utf16,
                     right_drop_pane,
                     right_drop_row,
+                    self.hovered_header.and_then(|(r, k)| if r { Some(k) } else { None }),
+                    self.pressed_header.and_then(|(r, k)| if r { Some(k) } else { None }),
                 );
             }
             if let Some(mq) = &self.marquee {
@@ -5631,6 +6177,8 @@ unsafe fn draw_file_pane(
     inline_utf16: &[u16],
     drop_pane: bool,
     drop_row: Option<usize>,
+    hovered_header: Option<SortKey>,
+    pressed_header: Option<SortKey>,
 ) {
     let p_left_px = s_px(p_left, scale);
     let p_right_px = s_px(p_right, scale);
@@ -5759,35 +6307,90 @@ unsafe fn draw_file_pane(
             gdi.br_border,
         );
     }
-    SetTextColor(dc, gdi.colors.muted);
+    let hdr_r = s_px(4.0, scale).max(2);
+    let hdr_pad_x = s_px(3.0, scale).max(2);
+    let hdr_pad_y = s_px(2.0, scale).max(1);
+    let hy1 = hdr_top_px + hdr_pad_y;
+    let hy2 = list_top_px - hdr_pad_y;
+
+    let name_prs = pressed_header == Some(SortKey::Name);
+    let name_hov = hovered_header == Some(SortKey::Name);
+    if name_prs {
+        draw_round_box(dc, p_left_px + hdr_pad_x, hy1, size_left_px - hdr_pad_x, hy2, hdr_r, gdi.br_select, gdi.pen_accent);
+    } else if name_hov {
+        fill_round_rect(dc, p_left_px + hdr_pad_x, hy1, size_left_px - hdr_pad_x, hy2, hdr_r, gdi.br_hover);
+    }
+    SetTextColor(
+        dc,
+        if name_prs || name_hov || tab.sort_key == SortKey::Name {
+            gdi.colors.text
+        } else {
+            gdi.colors.muted
+        },
+    );
     SelectObject(dc, gdi.font_header);
+    let name_dy = if name_prs { 1 } else { 0 };
     draw_text(
         dc,
         &h_name,
         name_left_px,
-        hdr_top_px,
+        hdr_top_px + name_dy,
         size_left_px - s_px(8.0, scale),
-        list_top_px,
+        list_top_px + name_dy,
         DT_BASE | DT_LEFT,
     );
+
+    let size_prs = pressed_header == Some(SortKey::Size);
+    let size_hov = hovered_header == Some(SortKey::Size);
+    if size_prs {
+        draw_round_box(dc, size_left_px + hdr_pad_x, hy1, date_left_px - hdr_pad_x, hy2, hdr_r, gdi.br_select, gdi.pen_accent);
+    } else if size_hov {
+        fill_round_rect(dc, size_left_px + hdr_pad_x, hy1, date_left_px - hdr_pad_x, hy2, hdr_r, gdi.br_hover);
+    }
+    SetTextColor(
+        dc,
+        if size_prs || size_hov || tab.sort_key == SortKey::Size {
+            gdi.colors.text
+        } else {
+            gdi.colors.muted
+        },
+    );
     SelectObject(dc, gdi.font_mono);
+    let size_dy = if size_prs { 1 } else { 0 };
     draw_text(
         dc,
         &h_size,
         size_left_px,
-        hdr_top_px,
+        hdr_top_px + size_dy,
         date_left_px - s_px(12.0, scale),
-        list_top_px,
+        list_top_px + size_dy,
         DT_BASE | DT_RIGHT,
     );
+
     if show_date {
+        let mod_prs = pressed_header == Some(SortKey::Modified);
+        let mod_hov = hovered_header == Some(SortKey::Modified);
+        if mod_prs {
+            draw_round_box(dc, date_left_px + hdr_pad_x, hy1, content_right_px - 1, hy2, hdr_r, gdi.br_select, gdi.pen_accent);
+        } else if mod_hov {
+            fill_round_rect(dc, date_left_px + hdr_pad_x, hy1, content_right_px - 1, hy2, hdr_r, gdi.br_hover);
+        }
+        SetTextColor(
+            dc,
+            if mod_prs || mod_hov || tab.sort_key == SortKey::Modified {
+                gdi.colors.text
+            } else {
+                gdi.colors.muted
+            },
+        );
+        let mod_dy = if mod_prs { 1 } else { 0 };
         draw_text(
             dc,
             &h_mod,
             date_left_px,
-            hdr_top_px,
+            hdr_top_px + mod_dy,
             content_right_px - s_px(4.0, scale),
-            list_top_px,
+            list_top_px + mod_dy,
             DT_BASE | DT_RIGHT,
         );
     }
@@ -6304,7 +6907,9 @@ pub fn run(initial_dir: &str) -> Result<()> {
     let mut init_pending_select: Option<String> = None;
     let (restored_tabs, restored_active) = if !init_raw.is_empty() {
         let p = PathBuf::from(init_raw);
-        if !init_force_select && p.is_dir() {
+        if crate::recycle::is_recycle_bin_path(&p) {
+            (vec![PathBuf::from(crate::recycle::RECYCLE_BIN_PATH)], 0usize)
+        } else if !init_force_select && p.is_dir() {
             (vec![p], 0usize)
         } else if let Some(parent) = p.parent().filter(|pp| pp.is_dir()) {
             init_pending_select = p.file_name().map(|n| n.to_string_lossy().into_owned());
@@ -6479,6 +7084,10 @@ pub fn run(initial_dir: &str) -> Result<()> {
             hovered_tab: None,
             hovered_sidebar: None,
             hovered_toolbar: ToolbarHover::None,
+            pressed_toolbar: ToolbarHover::None,
+            hovered_header: None,
+            pressed_header: None,
+            shell_open_results: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             crumb_hits: Vec::new(),
             dragging_thumb: false,
             dragging_pane_right: false,
@@ -6975,6 +7584,230 @@ unsafe fn dnd_on_drop(
     }
 }
 
+unsafe fn handle_chrome_lbutton_down(
+    hwnd: HWND,
+    state: &mut AppState,
+    x: f32,
+    y: f32,
+) -> bool {
+    // 1. Tab strip clicks
+    if y < TAB_BAR_H {
+        let tw = state.tab_width();
+        let plus_l = 8.0 + state.tabs.len() as f32 * (tw + 4.0);
+        if x >= plus_l && x <= plus_l + 28.0 {
+            state.pressed_toolbar = ToolbarHover::NewTab;
+            let dir = state.tab().dir.clone();
+            state.open_new_tab(dir);
+            state.invalidate();
+            return true;
+        }
+        if x >= 6.0 {
+            let idx = ((x - 6.0) / (tw + 4.0)).floor() as usize;
+            if idx < state.tabs.len() {
+                let tab_right = 6.0 + idx as f32 * (tw + 4.0) + tw;
+                if state.tabs.len() > 1 && x >= tab_right - 22.0 && x <= tab_right {
+                    state.close_tab(idx);
+                } else {
+                    state.switch_tab(idx);
+                }
+            }
+        }
+        return true;
+    }
+
+    // 2. Toolbar clicks (Back / Forward / Up / Address / Filter / Actions)
+    let body_top = state.body_top();
+    if y < body_top {
+        if x >= 8.0 && x < NAV_AREA_W - 4.0 {
+            let bi = ((x - 8.0) / (NAV_BTN_W + 2.0)).floor() as usize;
+            match bi {
+                0 => {
+                    if state.tab().history_pos > 0 {
+                        state.pressed_toolbar = ToolbarHover::NavBack;
+                        state.go_back();
+                        state.invalidate();
+                    }
+                }
+                1 => {
+                    let t = state.tab();
+                    if t.history_pos + 1 < t.history.len() {
+                        state.pressed_toolbar = ToolbarHover::NavFwd;
+                        state.go_forward();
+                        state.invalidate();
+                    }
+                }
+                2 => {
+                    if state.tab().dir.parent().map(|p| !p.as_os_str().is_empty()).unwrap_or(false) {
+                        state.pressed_toolbar = ToolbarHover::NavUp;
+                        state.go_parent();
+                        state.invalidate();
+                    }
+                }
+                _ => {}
+            }
+            return true;
+        }
+        let addr_rc = state.addr_rect_dip();
+        let filt_rc = state.filter_rect_dip();
+        let pc_rc = state.pc_btn_rect_dip();
+        let set_rc = state.settings_btn_rect_dip();
+        if pt_in_rect(x, y, set_rc) {
+            state.open_settings_window();
+            return true;
+        }
+        let sp_rc = state.split_btn_rect_dip();
+        if pt_in_rect(x, y, sp_rc) {
+            state.pressed_toolbar = ToolbarHover::Split;
+            state.toggle_split();
+            state.invalidate();
+            return true;
+        }
+        if pt_in_rect(x, y, pc_rc) {
+            state.pressed_toolbar = ToolbarHover::PcSearch;
+            state.open_global_search();
+            state.invalidate();
+            return true;
+        }
+        if pt_in_rect(x, y, addr_rc) {
+            if state.focus == FocusMode::List {
+                if let Some(target) = state
+                    .crumb_hits
+                    .iter()
+                    .find(|(c1, c2, _, _)| x >= *c1 && x <= *c2)
+                    .map(|(_, _, p, _)| p.clone())
+                {
+                    state.status_flash = None;
+                    state.navigate(target, true);
+                    return true;
+                }
+            }
+            state.begin_addr_edit();
+            return true;
+        }
+        if pt_in_rect(x, y, filt_rc) {
+            if !state.tab().filter.is_empty() && x >= filt_rc.2 - 22.0 {
+                state.tab_mut().filter.clear();
+                state.apply_filter();
+                state.focus = FocusMode::List;
+            } else {
+                state.focus = FocusMode::FilterBox;
+            }
+            state.invalidate();
+            return true;
+        }
+        return true;
+    }
+
+    // 2b. Drop Shelf clicks
+    if state.handle_shelf_click(x, y) {
+        return true;
+    }
+
+    // 3. Sidebar clicks
+    if let Some(target) = state.sidebar_hit_test(x, y) {
+        if let Some(p) = state.sidebar_path(target) {
+            state.status_flash = None;
+            state.navigate(p, true);
+        }
+        return true;
+    }
+
+    let Some(clicked_right) = state.pane_at_x(x) else {
+        return true;
+    };
+    let (p_left, p_right) = state.pane_bounds_dip(clicked_right);
+    let pane_hdr_top = state.pane_header_top();
+    let list_top = state.list_top();
+    let list_bot = state.list_bottom();
+
+    // Right pane mini-bar [x] close button
+    if state.is_split() && clicked_right && y >= body_top && y < state.recycle_bar_top() && x >= p_right - 24.0 {
+        state.toggle_split();
+        return true;
+    }
+
+    // Recycle Bin top action bar buttons
+    if let Some((bar_r, b_rsel, b_rall, b_empty)) = state.recycle_bar_layout_dip() {
+        if pt_in_rect(x, y, bar_r) {
+            state.focus = FocusMode::List;
+            if pt_in_rect(x, y, b_rsel) {
+                state.pressed_toolbar = ToolbarHover::RecycleRestoreSel;
+                state.do_restore_recycle_selected();
+            } else if pt_in_rect(x, y, b_rall) {
+                state.pressed_toolbar = ToolbarHover::RecycleRestoreAll;
+                state.do_restore_all_recycle();
+            } else if pt_in_rect(x, y, b_empty) {
+                state.pressed_toolbar = ToolbarHover::RecycleEmpty;
+                state.do_empty_recycle_bin();
+            }
+            state.invalidate();
+            return true;
+        }
+    }
+
+    // 4. Per-pane scrollbar
+    if y >= list_top && y < list_bot && x >= p_right - SCROLLBAR_W - 6.0 {
+        state.focus = FocusMode::List;
+        state.status_flash = None;
+        state.last_error = None;
+        state.set_active_pane(clicked_right);
+        if let Some((thumb_y, thumb_h)) = state.thumb_metrics() {
+            if y >= thumb_y && y <= thumb_y + thumb_h {
+                state.drag_offset_y = y - thumb_y;
+            } else {
+                state.drag_offset_y = thumb_h * 0.5;
+                let track_span = (state.list_height() - thumb_h).max(1.0);
+                let new_top = (y - state.drag_offset_y - list_top).clamp(0.0, track_span);
+                let max_s = state.max_scroll();
+                {
+                    let v = (new_top / track_span) * max_s;
+                    let t = state.tab_mut();
+                    t.scroll_px = v;
+                    t.scroll_target_px = v;
+                }
+                state.clamp_scroll();
+            }
+            state.dragging_thumb = true;
+            state.dragging_pane_right = clicked_right;
+            SetCapture(hwnd.0);
+            state.invalidate();
+        }
+        return true;
+    }
+
+    // 5. Per-pane column headers (Name / Size / Modified)
+    if y >= pane_hdr_top && y < list_top {
+        state.focus = FocusMode::List;
+        state.status_flash = None;
+        state.last_error = None;
+        state.set_active_pane(clicked_right);
+        let (show_date, size_left, date_left, table_right) = pane_columns(
+            p_left,
+            p_right,
+            state.col_name_w,
+            state.col_size_w,
+            state.col_date_w,
+        );
+        let clicked_col = if show_date && x >= date_left && x <= table_right + 4.0 {
+            Some(SortKey::Modified)
+        } else if x >= size_left && x < date_left {
+            Some(SortKey::Size)
+        } else if x < size_left {
+            Some(SortKey::Name)
+        } else {
+            None
+        };
+        if let Some(col) = clicked_col {
+            state.pressed_header = Some((clicked_right, col));
+            state.toggle_sort(col);
+        }
+        state.invalidate();
+        return true;
+    }
+
+    false
+}
+
 unsafe fn open_context_menu_safe(
     hwnd: HWND,
     ptr: *mut AppState,
@@ -6982,7 +7815,7 @@ unsafe fn open_context_menu_safe(
     client_y: i32,
     on_background: bool,
 ) {
-    let (dir, names, shift, ctrl, screen_pt, in_zip, sel_count, single_is_dir, single_is_zip, show_sb, active_theme) = {
+    let (dir, names, shift, ctrl, screen_pt, in_zip, in_recycle, recycle_has_items, sel_count, single_is_dir, single_is_zip, show_sb, active_theme) = {
         let state = &mut *ptr;
         let t = state.tab();
         let dir = t.dir.clone();
@@ -7015,6 +7848,8 @@ unsafe fn open_context_menu_safe(
             ctrl,
             pt,
             t.is_zip,
+            t.is_recycle,
+            t.listing.len() > 0,
             t.sel.count,
             single_is_dir,
             single_is_zip,
@@ -7023,11 +7858,13 @@ unsafe fn open_context_menu_safe(
         )
     };
 
-    let mut open_win_shell = shift && !in_zip;
+    let mut open_win_shell = shift && !in_zip && !in_recycle;
     if !open_win_shell {
         let t0 = Instant::now();
         let ctx = MenuContext {
             in_zip,
+            in_recycle,
+            recycle_has_items,
             on_background,
             sel_count,
             single_is_dir,
@@ -7076,6 +7913,8 @@ unsafe fn open_context_menu_safe(
             FastMenuAction::Rename => state.begin_inline_rename(),
             FastMenuAction::RecycleDelete => state.do_recycle_delete(),
             FastMenuAction::PermDelete => state.prompt_perm_delete(),
+            FastMenuAction::RestoreRecycle => state.do_restore_recycle_selected(),
+            FastMenuAction::EmptyRecycleBin => state.do_empty_recycle_bin(),
             FastMenuAction::NewFolder => state.begin_new_folder(),
             FastMenuAction::Refresh => {
                 let cur_dir = state.tab().dir.clone();
@@ -7233,6 +8072,11 @@ unsafe extern "system" fn wndproc(
 
         WM_APP_DIR_SIZE => {
             state.on_dir_size_ready();
+            LRESULT(0)
+        }
+
+        WM_APP_SHELL_OPEN_DONE => {
+            state.on_shell_open_done();
             LRESULT(0)
         }
 
@@ -7573,15 +8417,38 @@ unsafe extern "system" fn wndproc(
                 state.mouse_in_right = is_r;
             }
 
+            if let Some((bar_r, b_rsel, b_rall, b_empty)) = state.recycle_bar_layout_dip() {
+                if pt_in_rect(x, y, bar_r) {
+                    if pt_in_rect(x, y, b_rsel) {
+                        new_tb_hov = ToolbarHover::RecycleRestoreSel;
+                    } else if pt_in_rect(x, y, b_rall) {
+                        new_tb_hov = ToolbarHover::RecycleRestoreAll;
+                    } else if pt_in_rect(x, y, b_empty) {
+                        new_tb_hov = ToolbarHover::RecycleEmpty;
+                    }
+                }
+            }
+
+            let pane_hdr_top = state.pane_header_top();
+            let mut new_hdr_hov: Option<(bool, SortKey)> = None;
             let (new_row_hov, new_pane_r) = if let Some(is_r) = pane_opt {
                 let (hp_left, hp_right) = state.pane_bounds_dip(is_r);
-                let (_, _, _, table_right) = pane_columns(
+                let (show_date, size_left, date_left, table_right) = pane_columns(
                     hp_left,
                     hp_right,
                     state.col_name_w,
                     state.col_size_w,
                     state.col_date_w,
                 );
+                if state.hover_splitter == 0 && y >= pane_hdr_top && y < list_top {
+                    if show_date && x >= date_left && x <= table_right + 4.0 {
+                        new_hdr_hov = Some((is_r, SortKey::Modified));
+                    } else if x >= size_left && x < date_left {
+                        new_hdr_hov = Some((is_r, SortKey::Size));
+                    } else if x < size_left {
+                        new_hdr_hov = Some((is_r, SortKey::Name));
+                    }
+                }
                 if y >= list_top && y < list_bot && x <= table_right + 4.0 {
                     let t = if is_r && state.right_tab.is_some() {
                         state.right_tab.as_ref().unwrap()
@@ -7601,19 +8468,34 @@ unsafe extern "system" fn wndproc(
                 (None, false)
             };
 
+            let mut pressed_cleared = false;
+            if (wparam.0 as u32 & MK_LBUTTON) == 0 {
+                if state.pressed_toolbar != ToolbarHover::None {
+                    state.pressed_toolbar = ToolbarHover::None;
+                    pressed_cleared = true;
+                }
+                if state.pressed_header.is_some() {
+                    state.pressed_header = None;
+                    pressed_cleared = true;
+                }
+            }
+
             let new_shelf_hov = state.shelf_hit_test(x, y);
             if new_row_hov != state.hovered_row
                 || new_pane_r != state.hovered_pane_right
                 || new_tab_hov != state.hovered_tab
                 || new_sb_hov != state.hovered_sidebar
                 || new_tb_hov != state.hovered_toolbar
+                || new_hdr_hov != state.hovered_header
                 || new_shelf_hov != state.shelf_hover
+                || pressed_cleared
             {
                 state.hovered_row = new_row_hov;
                 state.hovered_pane_right = new_pane_r;
                 state.hovered_tab = new_tab_hov;
                 state.hovered_sidebar = new_sb_hov;
                 state.hovered_toolbar = new_tb_hov;
+                state.hovered_header = new_hdr_hov;
                 state.shelf_hover = new_shelf_hov;
                 state.invalidate();
             }
@@ -7720,6 +8602,18 @@ unsafe extern "system" fn wndproc(
         }
 
         WM_LBUTTONUP => {
+            let mut cleared_press = false;
+            if state.pressed_toolbar != ToolbarHover::None {
+                state.pressed_toolbar = ToolbarHover::None;
+                cleared_press = true;
+            }
+            if state.pressed_header.is_some() {
+                state.pressed_header = None;
+                cleared_press = true;
+            }
+            if cleared_press {
+                state.invalidate();
+            }
             if state.dragging_splitter != 0 {
                 state.dragging_splitter = 0;
                 ReleaseCapture();
@@ -7785,100 +8679,7 @@ unsafe extern "system" fn wndproc(
                 return LRESULT(0);
             }
 
-            // 1. Tab strip clicks
-            if y < TAB_BAR_H {
-                let tw = state.tab_width();
-                let plus_l = 8.0 + state.tabs.len() as f32 * (tw + 4.0);
-                if x >= plus_l && x <= plus_l + 28.0 {
-                    let dir = state.tab().dir.clone();
-                    state.open_new_tab(dir);
-                    return LRESULT(0);
-                }
-                if x >= 6.0 {
-                    let idx = ((x - 6.0) / (tw + 4.0)).floor() as usize;
-                    if idx < state.tabs.len() {
-                        let tab_right = 6.0 + idx as f32 * (tw + 4.0) + tw;
-                        if state.tabs.len() > 1 && x >= tab_right - 22.0 && x <= tab_right {
-                            state.close_tab(idx);
-                        } else {
-                            state.switch_tab(idx);
-                        }
-                    }
-                }
-                return LRESULT(0);
-            }
-
-            // 2. Toolbar clicks (Back / Forward / Up / Address / Filter)
-            let body_top = state.body_top();
-            if y < body_top {
-                if x >= 8.0 && x < NAV_AREA_W - 4.0 {
-                    let bi = ((x - 8.0) / (NAV_BTN_W + 2.0)).floor() as usize;
-                    match bi {
-                        0 => state.go_back(),
-                        1 => state.go_forward(),
-                        2 => state.go_parent(),
-                        _ => {}
-                    }
-                    return LRESULT(0);
-                }
-                let addr_rc = state.addr_rect_dip();
-                let filt_rc = state.filter_rect_dip();
-                let pc_rc = state.pc_btn_rect_dip();
-                let set_rc = state.settings_btn_rect_dip();
-                if pt_in_rect(x, y, set_rc) {
-                    state.open_settings_window();
-                    return LRESULT(0);
-                }
-                let sp_rc = state.split_btn_rect_dip();
-                if pt_in_rect(x, y, sp_rc) {
-                    state.toggle_split();
-                    return LRESULT(0);
-                }
-                if pt_in_rect(x, y, pc_rc) {
-                    state.open_global_search();
-                    return LRESULT(0);
-                }
-                if pt_in_rect(x, y, addr_rc) {
-                    if state.focus == FocusMode::List {
-                        if let Some(target) = state
-                            .crumb_hits
-                            .iter()
-                            .find(|(c1, c2, _, _)| x >= *c1 && x <= *c2)
-                            .map(|(_, _, p, _)| p.clone())
-                        {
-                            state.status_flash = None;
-                            state.navigate(target, true);
-                            return LRESULT(0);
-                        }
-                    }
-                    state.begin_addr_edit();
-                    return LRESULT(0);
-                }
-                if pt_in_rect(x, y, filt_rc) {
-                    if !state.tab().filter.is_empty() && x >= filt_rc.2 - 22.0 {
-                        state.tab_mut().filter.clear();
-                        state.apply_filter();
-                        state.focus = FocusMode::List;
-                    } else {
-                        state.focus = FocusMode::FilterBox;
-                    }
-                    state.invalidate();
-                    return LRESULT(0);
-                }
-                return LRESULT(0);
-            }
-
-            // 2b. Drop Shelf clicks
-            if state.handle_shelf_click(x, y) {
-                return LRESULT(0);
-            }
-
-            // 3. Sidebar clicks
-            if let Some(target) = state.sidebar_hit_test(x, y) {
-                if let Some(p) = state.sidebar_path(target) {
-                    state.status_flash = None;
-                    state.navigate(p, true);
-                }
+            if handle_chrome_lbutton_down(hwnd, state, x, y) {
                 return LRESULT(0);
             }
 
@@ -7890,57 +8691,12 @@ unsafe extern "system" fn wndproc(
                 return LRESULT(0);
             };
             let (p_left, p_right) = state.pane_bounds_dip(clicked_right);
-            let pane_hdr_top = state.pane_header_top();
             let list_top = state.list_top();
             let list_bot = state.list_bottom();
 
-            // Right pane mini-bar [x] close button
-            if state.is_split() && clicked_right && y >= body_top && y < pane_hdr_top && x >= p_right - 24.0 {
-                state.toggle_split();
-                return LRESULT(0);
-            }
-
             state.set_active_pane(clicked_right);
 
-            // 4. Per-pane scrollbar
-            if y >= list_top && y < list_bot && x >= p_right - SCROLLBAR_W - 6.0 {
-                if let Some((thumb_y, thumb_h)) = state.thumb_metrics() {
-                    if y >= thumb_y && y <= thumb_y + thumb_h {
-                        state.drag_offset_y = y - thumb_y;
-                    } else {
-                        state.drag_offset_y = thumb_h * 0.5;
-                        let track_span = (state.list_height() - thumb_h).max(1.0);
-                        let new_top = (y - state.drag_offset_y - list_top).clamp(0.0, track_span);
-                        let max_s = state.max_scroll();
-                        { let v = (new_top / track_span) * max_s; let t = state.tab_mut(); t.scroll_px = v; t.scroll_target_px = v; }
-                        state.clamp_scroll();
-                    }
-                    state.dragging_thumb = true;
-                    state.dragging_pane_right = clicked_right;
-                    SetCapture(hwnd.0);
-                    state.invalidate();
-                }
-                return LRESULT(0);
-            }
-
-            // 5. Per-pane column headers
-            if y >= pane_hdr_top && y < list_top {
-                let (show_date, size_left, date_left, table_right) = pane_columns(
-                    p_left,
-                    p_right,
-                    state.col_name_w,
-                    state.col_size_w,
-                    state.col_date_w,
-                );
-                if show_date && x >= date_left && x <= table_right + 4.0 {
-                    state.toggle_sort(SortKey::Modified);
-                } else if x >= size_left && x < date_left {
-                    state.toggle_sort(SortKey::Size);
-                } else if x < size_left {
-                    state.toggle_sort(SortKey::Name);
-                }
-                state.invalidate();
-            } else if y >= list_top && y < list_bot {
+            if y >= list_top && y < list_bot {
                 let row = ((y - list_top + state.tab().scroll_px) / live_row_h()).floor() as usize;
                 let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
                 let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
@@ -8090,6 +8846,9 @@ unsafe extern "system" fn wndproc(
                         state.activate_search_hit(idx, ctrl);
                     }
                 }
+                return LRESULT(0);
+            }
+            if handle_chrome_lbutton_down(hwnd, state, x, y) {
                 return LRESULT(0);
             }
             let list_top = state.list_top();
@@ -8678,7 +9437,10 @@ unsafe extern "system" fn wndproc(
 
         WM_COPYDATA => {
             if let Some((path, force_select)) = crate::shell_int::decode_copydata_request(lparam.0) {
-                if !force_select && path.is_dir() {
+                if crate::recycle::is_recycle_bin_path(&path) {
+                    state.open_new_tab(PathBuf::from(crate::recycle::RECYCLE_BIN_PATH));
+                    return LRESULT(1);
+                } else if !force_select && path.is_dir() {
                     state.open_new_tab(path);
                     return LRESULT(1);
                 } else if path.parent().map(|p| p.is_dir()).unwrap_or(false) {
@@ -9272,6 +10034,13 @@ unsafe fn draw_marquee_rect(
     marquee_gdi::SetDCBrushColor(dc, accent);
     frame_rect(dc, x1, y1, x2, y2, dc_brush);
 }
+
+
+
+
+
+
+
 
 
 

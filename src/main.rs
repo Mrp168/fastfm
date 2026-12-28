@@ -12,6 +12,7 @@ mod menu;
 mod model;
 mod ops;
 mod preview;
+mod recycle;
 mod scanner;
 mod search;
 mod session;
@@ -393,6 +394,7 @@ fn run_bench_thread_sweep(custom_root: Option<&str>) -> i32 {
     let _ = fs::remove_dir_all(&base);
     0
 }
+
 
 
 

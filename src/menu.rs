@@ -35,6 +35,8 @@ const CMD_TOGGLE_SHELF: u32 = 119;
 const CMD_SETTINGS: u32 = 120;
 const CMD_OPEN_FILE_LOCATION: u32 = 121;
 const CMD_PROPERTIES: u32 = 122;
+const CMD_RESTORE: u32 = 123;
+const CMD_EMPTY_RECYCLE: u32 = 124;
 const CMD_THEME_BASE: u32 = 200;
 
 #[link(name = "user32")]
@@ -55,6 +57,8 @@ extern "system" {
 
 pub struct MenuContext<'a> {
     pub in_zip: bool,
+    pub in_recycle: bool,
+    pub recycle_has_items: bool,
     pub on_background: bool,
     pub sel_count: usize,
     pub single_is_dir: bool,
@@ -83,6 +87,8 @@ pub enum FastMenuAction {
     Rename,
     RecycleDelete,
     PermDelete,
+    RestoreRecycle,
+    EmptyRecycleBin,
     NewFolder,
     Refresh,
     ToggleSidebar,
@@ -127,7 +133,31 @@ pub fn show_fast_menu(
             return FastMenuAction::None;
         }
 
-        if ctx.in_zip {
+        if ctx.in_recycle {
+            if !ctx.on_background && ctx.sel_count > 0 {
+                add_item(hmenu, CMD_RESTORE, "Restore", true);
+                add_item(hmenu, CMD_PERM_DELETE, "Delete Permanently\tDel", true);
+                add_item(hmenu, CMD_COPY_PATH, "Copy Original Path\tCtrl+Shift+C", true);
+                add_sep(hmenu);
+            }
+            add_item(hmenu, CMD_EMPTY_RECYCLE, "Empty Recycle Bin...", ctx.recycle_has_items);
+            add_item(hmenu, CMD_REFRESH, "Refresh\tF5", true);
+            if ctx.on_background {
+                add_sep(hmenu);
+                add_item(
+                    hmenu,
+                    CMD_TOGGLE_SIDEBAR,
+                    if ctx.show_sidebar {
+                        "Hide Sidebar\tCtrl+B"
+                    } else {
+                        "Show Sidebar\tCtrl+B"
+                    },
+                    true,
+                );
+                append_theme_submenu(hmenu, ctx.active_theme);
+                add_item(hmenu, CMD_SETTINGS, "Settings...\tCtrl+,", true);
+            }
+        } else if ctx.in_zip {
             if !ctx.on_background && ctx.sel_count == 1 {
                 add_item(hmenu, CMD_OPEN, "Open\tEnter", true);
                 if ctx.single_is_dir {
@@ -231,6 +261,8 @@ pub fn show_fast_menu(
             CMD_RENAME => FastMenuAction::Rename,
             CMD_RECYCLE => FastMenuAction::RecycleDelete,
             CMD_PERM_DELETE => FastMenuAction::PermDelete,
+            CMD_RESTORE => FastMenuAction::RestoreRecycle,
+            CMD_EMPTY_RECYCLE => FastMenuAction::EmptyRecycleBin,
             CMD_NEW_FOLDER => FastMenuAction::NewFolder,
             CMD_REFRESH => FastMenuAction::Refresh,
             CMD_TOGGLE_SIDEBAR => FastMenuAction::ToggleSidebar,
@@ -270,6 +302,7 @@ unsafe fn append_theme_submenu(parent: *mut c_void, active_theme: &str) {
     let title = wide("Theme\tCtrl+Shift+T");
     AppendMenuW(parent, MF_POPUP, sub as usize, title.as_ptr());
 }
+
 
 
 
