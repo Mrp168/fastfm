@@ -141,6 +141,7 @@ numbers yourself with `--diag` and `--bench`.
 - Live directory sync via USN journal
 - Instant folder sizes via MFT index (lazy per drive, scoped cache)
 - Archives as folders (zip and multipart), Quick Look-style preview
+- Pinned Quick Access folders (persisted, reorderable) and Open in Terminal (`Alt+T`) *(next release)*
 - Built-in Recycle Bin: browse, restore selected/all, empty with live total size, delete permanently, safe double-click preview/open for recycled files and folders- Undo/redo, batch rename
 - Undo/redo, batch rename
 - Explorer context-menu integration (`--install-shell` / `--uninstall-shell`)
