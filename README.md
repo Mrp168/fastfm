@@ -56,6 +56,9 @@ The portable ZIP needs no installation — unzip and run `fastfm.exe`.
 
 The binaries are not code-signed yet, so Windows SmartScreen may warn on first run ("More info" → "Run anyway"). Verify your download against `SHA256SUMS.txt` on the release page.
 
+
+**VirusTotal** (scanned 2026-12-28): portable ZIPs [0/67 x64](https://www.virustotal.com/gui/file/79c130c036c6f83990b4903a21207c99368bf980a209798d56ec78f95e50027f) · [0/67 ARM64](https://www.virustotal.com/gui/file/691c7253397dd4cbcc618712beb93f4689b9e2d64a2d505812e4ad36b51c598a). Installers: [3/69 x64](https://www.virustotal.com/gui/file/3f6f43dc8eee707f9a321eae5f6578ddb18d9cf184b273b572dd23f22e6a66a6) · [2/70 ARM64](https://www.virustotal.com/gui/file/fb58b6c5b36602c4bcabf8f24313583c105442b75621e3c5ebda7d98dcf07421) — the installer flags are heuristic false positives on the unsigned Inno Setup package (the portable ZIP containing the same exe scans ean); code signing is planned.
+
 fastfm runs normally as a standard user. Running it elevated (as administrator) is optional and unlocks raw $MFT access for instant folder sizes; everything else works without it.
 
 Optional shell integration (Explorer context menu):
