@@ -1,3 +1,5 @@
+**English** · [فارسی](README.fa.md)
+
 <div align="center">
 
 ![fastfm — The folder is already there.](docs/cover.jpg)
