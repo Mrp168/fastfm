@@ -1,0 +1,42 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+      Name="fastfm"
+      Manufacturer="Mrp168"
+      Version="$(var.AppVersion)"
+      UpgradeCode="7E8B4A1D-2F6C-4C3B-9D1A-5B8E3A1C9F04"
+      Scope="perUser">
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="mszip" />
+
+    <Icon Id="FastFmIcon.ico" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="FastFmIcon.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/Mrp168/fastfm" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsDir" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="fastfm">
+          <Component Id="FastFmExe" Guid="8A1E3B42-9C7D-4F1A-B5E2-1D4C6E8A2F01">
+            <File Id="FastFmBinary" Source="$(var.BinPath)" />
+            <RegistryValue Root="HKCU" Key="Software\Mrp168\fastfm" Name="installed" Type="integer" Value="1" KeyPath="yes" />
+            <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+            <RemoveFolder Id="RemoveProgramsDir" Directory="ProgramsDir" On="uninstall" />
+          </Component>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenuShortcut" Guid="3F7C2E19-4B8A-4D6E-91F3-6A2B8C4D5E02">
+        <Shortcut
+            Id="FastFmStartShortcut"
+            Name="fastfm"
+            Description="Native Windows file manager"
+            Target="[#FastFmBinary]"
+            WorkingDirectory="INSTALLFOLDER"
+            Icon="FastFmIcon.ico" />
+        <RegistryValue Root="HKCU" Key="Software\Mrp168\fastfm" Name="shortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+  </Package>
+</Wix>

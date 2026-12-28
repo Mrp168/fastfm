@@ -21,17 +21,11 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
 }
 $Version = $Version.TrimStart('v')
 
-function Find-Iscc {
-    $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+function Find-Wix {
+    $cmd = Get-Command wix -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
-    $paths = @(
-        "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
-        "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
-        "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
-    )
-    foreach ($p in $paths) {
-        if ($p -and (Test-Path $p)) { return $p }
-    }
+    $p = Join-Path $env:USERPROFILE ".dotnet\tools\wix.exe"
+    if (Test-Path $p) { return $p }
     return $null
 }
 
@@ -128,7 +122,7 @@ $Targets = switch ($Arch) {
 
 $DistDir = Join-Path $RepoRoot "dist"
 New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
-$Iscc = if (-not $SkipInstaller) { Find-Iscc } else { $null }
+$Wix = if (-not $SkipInstaller) { Find-Wix } else { $null }
 $HostArch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "x64" }
 
 foreach ($t in $Targets) {
@@ -247,14 +241,22 @@ Optional CLI Flags:
     Remove-Item -Recurse -Force $StageDir
     Write-Host "[ok] Portable ZIP: $ZipPath"
 
-    # 2. Inno Setup Installer
+    # 2. Windows Installer (.msi via WiX)
     if (-not $SkipInstaller) {
-        if ($Iscc) {
-            & $Iscc "/DAppVersion=$Version" "/DAppArch=$($t.Name)" "/DBinPath=$BinPath" "/DOutDir=$DistDir" (Join-Path $RepoRoot "installer\fastfm.iss")
-            if ($LASTEXITCODE -ne 0) { throw "ISCC failed for $($t.Name)" }
-            Write-Host "[ok] Installer: $(Join-Path $DistDir "fastfm-v$Version-windows-$($t.Name)-setup.exe")"
+        if ($Wix) {
+            $MsiVersion = ($Version -split '-')[0]
+            $MsiPath = Join-Path $DistDir "fastfm-v$Version-windows-$($t.Name).msi"
+            if (Test-Path $MsiPath) { Remove-Item -Force $MsiPath }
+            & $Wix build (Join-Path $RepoRoot "installer\fastfm.wxs") `
+                -arch $t.Name `
+                -d "AppVersion=$MsiVersion" `
+                -d "BinPath=$BinPath" `
+                -d "IconPath=$(Join-Path $RepoRoot 'assets\fastfm.ico')" `
+                -o $MsiPath
+            if ($LASTEXITCODE -ne 0) { throw "wix build failed for $($t.Name)" }
+            Write-Host "[ok] MSI Installer: $MsiPath"
         } else {
-            Write-Warning "Inno Setup 6 (ISCC.exe) not found locally - skipped .exe installer. Install with: winget install JRSoftware.InnoSetup"
+            Write-Warning "WiX CLI (wix.exe) not found locally - skipped .msi installer. Install with: dotnet tool install --global wix --version 5.0.2"
         }
     }
 }
@@ -272,6 +274,7 @@ $SumFile = Join-Path $DistDir "SHA256SUMS.txt"
 $Sums | Set-Content -Path $SumFile -Encoding Ascii
 Write-Host "=== Release artifacts in $DistDir ==="
 Get-Content $SumFile
+
 
 
 

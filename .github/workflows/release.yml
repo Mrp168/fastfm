@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Optional version override for dry-run artifacts (e.g. 0.1.0)"
+        description: "Optional version override for dry-run artifacts (e.g. 0.1.1)"
         required: false
         default: ""
 
@@ -46,18 +46,15 @@ jobs:
         with:
           key: ${{ matrix.target }}
 
-      - name: Ensure Inno Setup 6 is installed
+      - name: Install WiX Toolset CLI
         shell: pwsh
         run: |
-          $iscc = @(
-            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
-            "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
-          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
-          if (-not $iscc) {
-            choco install innosetup -y --no-progress
+          if (-not (Get-Command wix -ErrorAction SilentlyContinue)) {
+            dotnet tool install --global wix --version 5.0.2
           }
+          "$env:USERPROFILE\.dotnet\tools" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
-      - name: Build portable ZIP and installer (${{ matrix.arch }})
+      - name: Build portable ZIP and MSI installer (${{ matrix.arch }})
         shell: pwsh
         run: |
           $ver = "${{ inputs.version }}"
@@ -83,7 +80,7 @@ jobs:
           name: fastfm-windows-${{ matrix.arch }}
           path: |
             dist/fastfm-*-windows-${{ matrix.arch }}-portable.zip
-            dist/fastfm-*-windows-${{ matrix.arch }}-setup.exe
+            dist/fastfm-*-windows-${{ matrix.arch }}.msi
           if-no-files-found: error
 
   publish:
@@ -120,10 +117,11 @@ jobs:
           generate_release_notes: true
           body: |
             ### Downloads
-            - **Windows x64 (Intel / AMD):** `*-windows-x64-setup.exe` (Installer) or `*-windows-x64-portable.zip` (Portable)
-            - **Windows ARM64 (Snapdragon / WoA):** `*-windows-arm64-setup.exe` (Installer) or `*-windows-arm64-portable.zip` (Portable)
+            - **Windows x64 (Intel / AMD):** `*-windows-x64.msi` (Installer) or `*-windows-x64-portable.zip` (Portable)
+            - **Windows ARM64 (Snapdragon / WoA):** `*-windows-arm64.msi` (Installer) or `*-windows-arm64-portable.zip` (Portable)
             - **Checksums:** `SHA256SUMS.txt`
 
             ### Notes
-            - The installer installs per-user by default (`%LOCALAPPDATA%\Programs\fastfm`, no Administrator privileges required) and cleanly reverts any Explorer/Win+E integration on uninstall.
-
+            - The `.msi` installer installs per-user (`%LOCALAPPDATA%\Programs\fastfm`, no Administrator privileges required) and adds a Start Menu shortcut.
+            - The portable `.zip` includes `portable.txt` so `config.toml` and `session.ini` are stored directly beside `fastfm.exe` (nothing written to `%APPDATA%\fastfm`).
+            - Optional Explorer context menu and default file manager integration can be toggled anytime in Settings (`Ctrl+,`) or via `--install-shell` / `--set-default-fm`.
