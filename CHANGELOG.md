@@ -4,6 +4,19 @@ All notable changes to fastfm are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once 1.0 ships.
 
+## [0.1.1] - 2026-12-29
+
+### Added
+- Built-in Recycle Bin: browse, restore selected/all from the top action bar, empty with live total size, delete permanently, copy original path, safe double-click preview/open for recycled files and folders
+- MSI installers (per-user, no admin, Start Menu shortcut) replacing Inno Setup
+- Broader default-file-manager integration: Home, Quick Access, User Files, libraries and Recycle Bin open in fastfm; Explorer-window interception
+
+### Changed
+- Faster folder-size indexing (larger cache, depth-aware scheduling) and icon loading (4 workers, direct exe/ico extraction)
+
+### Fixed
+- Sorting tie-breaks by name; legacy shell registry overrides cleaned up
+
 ## [0.1.0] - 2026-12-28
 
 First stable release.
