@@ -4,6 +4,7 @@
 | --- | --- |
 | `Ctrl+K` | Search |
 | `Alt+P` | Quick Preview |
+| `Alt+T` | Open in Terminal (current folder) |
 | `F3` or `Ctrl+\` | Split view |
 | `Tab` | Switch pane (split view) |
 | `F7` | Copy to other pane |
