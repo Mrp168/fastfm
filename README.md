@@ -142,6 +142,7 @@ numbers yourself with `--diag` and `--bench`.
 - Instant folder sizes via MFT index (lazy per drive, scoped cache)
 - Archives as folders (zip and multipart), Quick Look-style preview
 - Built-in Recycle Bin: browse, restore selected/all, empty with live total size, delete permanently, safe double-click preview/open for recycled files and folders- Undo/redo, batch rename
+- Undo/redo, batch rename
 - Explorer context-menu integration (`--install-shell` / `--uninstall-shell`)
 - OLE drag & drop, shell associations, themes with DPI-aware rebuilds
 - Built-in diagnostics and benchmarks: `--diag`, `--bench`, `--bench-threads`
