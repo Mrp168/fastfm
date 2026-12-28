@@ -4,6 +4,15 @@ All notable changes to fastfm are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once 1.0 ships.
 
+## [Unreleased]
+
+### Added
+- Pinned Quick Access folders (persisted, reorderable)
+- Open in Terminal (`Alt+T`) — open a terminal in the current folder
+
+### Changed
+- MSI installer: desktop shortcut, same-version reinstall support, and auto-launch after installation
+
 ## [0.1.1] - 2026-12-29
 
 ### Added
