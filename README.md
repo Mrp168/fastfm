@@ -47,7 +47,7 @@ Most modern file managers carry a heavy UI stack between you and your files. fas
 
 ## Download
 
-**[fastfm v0.1.1](https://github.com/Mrp168/fastfm/releases/tag/v0.1.1)** — first stable release, for Windows x64 and ARM64:
+**[fastfm v0.1.1](https://github.com/Mrp168/fastfm/releases/tag/v0.1.1)** — for Windows x64 and ARM64:
 
 | | Installer | Portable |
 | --- | --- | --- |
@@ -56,7 +56,7 @@ Most modern file managers carry a heavy UI stack between you and your files. fas
 
 The portable ZIP needs no installation — unzip and run `fastfm.exe`.
 
-The binaries are not code-signed yet, so Windows SmartScreen may warn on first run ("More info" → "Run anyway"). Verify your download against `SHA256SUMS.txt` on the release page.
+The binaries are not code-signed yet, so Windows SmartScreen may warn on first run ("More info" → "Run anyway"). Verify your download against `SHA256SUMS.txt` on the release page.  ![VirusTotal: all four v0.1.1 files scan clean](docs/virustotal.png)  VirusTotal reports: [x64 MSI](https://www.virustotal.com/gui/file/2464a5d44101dbc33f89d92d836a3766ec9fc18e054bdb61cdbe033cceaab8b2) (0/62) · [x64 portable](https://www.virustotal.com/gui/file/6a33aa7c184696d5e1079387c77e167c26b08f768bf372d7e959613f2fc532bb) (0/60) · [ARM64 MSI](https://www.virustotal.com/gui/file/a96f413ca57bc95b7504e5f65da5449d6ca09b3aefbf5ad548cc2b3337e34c74) (0/60) · [ARM64 portable](https://www.virustotal.com/gui/file/b0d4dcb98ecf6268cbdc7ac6c4aabf5a4ecbcc8dda31076ad21716816cd0896a) (0/60)
 
 
 
@@ -84,7 +84,7 @@ Measured on the author's machine: Ryzen 7 9700X, 32 GB RAM, Gen4 SSD, Windows, e
 | Copy 10,000 × 4 KB files → C: (2 threads, median) | 1.72 s |
 | MFT size index, 1.44M files | ~1.3–1.6 s (background) |
 | RAM at startup | 7–11 MB |
-| Binary size | 3.2 MB exe (1.44 MB x64 portable zip, 3.04 MB x64 installer) |
+| Binary size | 3.2 MB exe (1.48 MB x64 portable zip, 1.52 MB x64 MSI installer) |
 
 Notes from tuning, for the curious:
 
@@ -119,7 +119,7 @@ NVMe, warm cache. Stillfeather — Intel Core Ultra 5 245KF, 32 GB, NVMe.
 |  | fastfm | File Explorer | WinRust | Flux | RustCommander | Stillfeather |
 | --- | --- | --- | --- | --- | --- | --- |
 | Stack | Rust, Win32 + GDI | Native Windows shell | Rust, Win32 | Rust, Win32 + Direct2D | Rust, Win32 | Rust, Win32 |
-| Size | 1.44 MB portable ZIP / 3.04 MB installer | Built into Windows (3,280 KB binary) | 1,284 KB file-manager binary | ~2 MB exe + `7z.dll` | ~4.6 MB exe | 3.4 MB program |
+| Size | 1.48 MB portable ZIP / 1.52 MB MSI installer | Built into Windows (3,280 KB binary) | 1,284 KB file-manager binary | ~2 MB exe + `7z.dll` | ~4.6 MB exe | 3.4 MB program |
 | Platforms | Windows x64 + ARM64 | Windows x64 + ARM64 | Windows x64 | Windows x64 | Windows x64 | Windows 11 x64 |
 | Installer + portable | Both | Built in | Installer (whole shell) | Install script / portable | Release ZIP | Installer |
 | Archives as folders | ZIP, multipart | ZIP | ZIP, 7z, RAR, TAR | ZIP, 7z, RAR, TAR, TAR.GZ | ZIP, 7z, TAR, RAR | — |
@@ -141,7 +141,7 @@ numbers yourself with `--diag` and `--bench`.
 - Live directory sync via USN journal
 - Instant folder sizes via MFT index (lazy per drive, scoped cache)
 - Archives as folders (zip and multipart), Quick Look-style preview
-- Undo/redo, batch rename
+- Built-in Recycle Bin: browse, restore selected/all, empty with live total size, delete permanently, safe double-click preview/open for recycled files and folders- Undo/redo, batch rename
 - Explorer context-menu integration (`--install-shell` / `--uninstall-shell`)
 - OLE drag & drop, shell associations, themes with DPI-aware rebuilds
 - Built-in diagnostics and benchmarks: `--diag`, `--bench`, `--bench-threads`
@@ -167,11 +167,11 @@ Open an issue and paste the output of `fastfm.exe --diag | Out-Host`. It runs 16
 
 ## Status
 
-fastfm v0.1.0 is the first stable release, developed in the open. Known gaps, stated plainly:
+fastfm is developed in the open. Known gaps, stated plainly:
 
 - Windows x64 and ARM64 builds, as installer or portable ZIP
 - Unsigned binary (SmartScreen warning) until a signing certificate is in place
-- Recycle Bin speed not yet benchmarked; same-machine head-to-head against other native file managers planned, not done
+- Same-machine head-to-head against other native file managers planned, not done
 - Benchmarks so far are from one machine — reports from HDD and low-end systems are especially welcome
 
 ## Build
