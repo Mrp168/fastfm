@@ -320,10 +320,14 @@ impl MmapBacking {
         names: &[u8],
     ) -> Option<Self> {
         use std::io::Write;
-        let dir = std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir)
-            .join("fastfm");
+        let dir = if crate::config::AppConfig::is_portable() {
+            std::env::temp_dir()
+        } else {
+            std::env::var_os("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .unwrap_or_else(std::env::temp_dir)
+                .join("fastfm")
+        };
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join(format!("mft_v1_{}.idx", std::process::id()));
 
@@ -2827,6 +2831,7 @@ mod tests {
         assert_eq!(idx.query("beta.rs", &gen, 1).1, 0);
     }
 }
+
 
 
 

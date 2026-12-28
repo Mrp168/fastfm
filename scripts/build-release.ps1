@@ -211,8 +211,19 @@ foreach ($t in $Targets) {
     Copy-Item $BinPath (Join-Path $StageDir "fastfm.exe")
 
     @"
+Portable mode marker for fastfm.
+While this file exists next to fastfm.exe, config.toml and session.ini are stored
+in this folder instead of %APPDATA%\fastfm. Delete this file to use AppData.
+"@ | Set-Content -Path (Join-Path $StageDir "portable.txt") -Encoding Ascii
+
+    @"
 fastfm v$Version (Windows $($t.Name) Portable)
 Native Win32/GDI File Manager
+
+Portable Mode:
+  portable.txt is included in this folder, so config.toml and session.ini are
+  saved right next to fastfm.exe (nothing is written to %APPDATA%\fastfm).
+  Delete portable.txt if you want fastfm to use %APPDATA%\fastfm instead.
 
 Quick Shortcuts:
   Ctrl+,         Settings window (Themes, Behavior, Performance, Windows)
@@ -261,5 +272,6 @@ $SumFile = Join-Path $DistDir "SHA256SUMS.txt"
 $Sums | Set-Content -Path $SumFile -Encoding Ascii
 Write-Host "=== Release artifacts in $DistDir ==="
 Get-Content $SumFile
+
 
 

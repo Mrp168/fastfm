@@ -62,7 +62,30 @@ pub struct AppConfig {
 }
 
 impl AppConfig {
+    /// Returns the directory containing `fastfm.exe` when a `portable.txt`
+    /// marker file exists alongside the executable.
+    pub fn portable_dir() -> Option<PathBuf> {
+        let exe = std::env::current_exe().ok()?;
+        let dir = exe.parent()?;
+        Self::portable_dir_for(dir)
+    }
+
+    pub fn portable_dir_for(exe_dir: &std::path::Path) -> Option<PathBuf> {
+        if exe_dir.join("portable.txt").is_file() {
+            Some(exe_dir.to_path_buf())
+        } else {
+            None
+        }
+    }
+
+    pub fn is_portable() -> bool {
+        Self::portable_dir().is_some()
+    }
+
     pub fn config_path() -> PathBuf {
+        if let Some(dir) = Self::portable_dir() {
+            return dir.join("config.toml");
+        }
         let base = std::env::var("APPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from("."));
@@ -463,3 +486,28 @@ fn parse_hex_color(s: &str) -> Option<u32> {
     let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
     Some(rgb(r, g, b))
 }
+
+#[cfg(test)]
+mod portable_tests {
+    use super::*;
+
+    #[test]
+    fn test_portable_marker_detection() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("fastfm_port_{}_{}", std::process::id(), nanos));
+        let _ = fs::create_dir_all(&dir);
+
+        assert_eq!(AppConfig::portable_dir_for(&dir), None);
+
+        let marker = dir.join("portable.txt");
+        fs::write(&marker, "portable mode\n").unwrap();
+        assert_eq!(AppConfig::portable_dir_for(&dir), Some(dir.clone()));
+
+        let _ = fs::remove_file(&marker);
+        let _ = fs::remove_dir(&dir);
+    }
+}
+

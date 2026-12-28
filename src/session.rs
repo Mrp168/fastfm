@@ -85,6 +85,9 @@ impl Default for SessionState {
 
 impl SessionState {
     pub fn session_path() -> PathBuf {
+        if let Some(dir) = crate::config::AppConfig::portable_dir() {
+            return dir.join("session.ini");
+        }
         if let Ok(appdata) = std::env::var("APPDATA") {
             let dir = PathBuf::from(appdata).join("fastfm");
             let _ = fs::create_dir_all(&dir);
@@ -337,6 +340,7 @@ mod tests {
         assert!(ok, "session self-test failed: {detail}");
     }
 }
+
 
 
 
