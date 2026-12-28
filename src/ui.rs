@@ -4994,11 +4994,7 @@ impl AppState {
                 body_top_px - 1,
                 px_w,
                 body_top_px,
-                if tab.pending_scan {
-                    gdi.br_accent
-                } else {
-                    gdi.br_border
-                },
+                gdi.br_border,
             );
 
             // --- 3. Drives & Quick-Access Sidebar (Fluent Icons + Rounded Pills) ---
@@ -9276,6 +9272,7 @@ unsafe fn draw_marquee_rect(
     marquee_gdi::SetDCBrushColor(dc, accent);
     frame_rect(dc, x1, y1, x2, y2, dc_brush);
 }
+
 
 
 
