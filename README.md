@@ -70,7 +70,7 @@ Optional shell integration (Explorer context menu):
 
 ## Benchmarks
 
-Measured on the author's machine: Ryzen 7 9700X, RTX 5070, 32 GB RAM, Gen4 SSD, Windows, elevated for $MFT access (normal use does not require administrator rights). Your numbers will differ — run `fastfm.exe --diag` and `fastfm.exe --bench-threads` to measure on your own system. Copy tests are 5-run medians; small-file copy depends heavily on the destination drive and antivirus, so both a system drive (C:) and a secondary drive (D:) are shown.
+Measured on the author's machine: Ryzen 7 9700X, 32 GB RAM, Gen4 SSD, Windows, elevated for $MFT access (normal use does not require administrator rights). Your numbers will differ — run `fastfm.exe --diag` and `fastfm.exe --bench-threads` to measure on your own system. Copy tests are 5-run medians; small-file copy depends heavily on the destination drive and antivirus, so both a system drive (C:) and a secondary drive (D:) are shown.
 
 | Test | Result |
 | --- | --- |
@@ -108,7 +108,7 @@ its own hardware — sources and methodology are linked per project.
 | [Stillfeather](https://github.com/Pity0125/Stillfeather) | Read 100,000 files: 160 ms | 28 MB at launch | — | 0% |
 
 Hardware, as published: fastfm — Ryzen 7 9700X, 32 GB, Gen4 SSD.
-WinRust/Explorer — Windows 11 IoT Enterprise, RTX 4060 Laptop, NTFS.
+WinRust/Explorer — Windows 11 IoT Enterprise, NTFS.
 Flux — 16-thread desktop, release build. RustCommander — 32 logical CPUs,
 NVMe, warm cache. Stillfeather — Intel Core Ultra 5 245KF, 32 GB, NVMe.
 
