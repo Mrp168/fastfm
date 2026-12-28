@@ -41,6 +41,8 @@ pub struct ScanPayload {
     pub scan_ms: f64,
     pub sort_ms: f64,
     pub is_zip: bool,
+    pub is_recycle: bool,
+    pub recycle_meta: Vec<crate::recycle::RecycleItemMeta>,
 }
 
 pub struct IoWorker {
@@ -97,7 +99,29 @@ impl IoWorker {
                         .unwrap_or_else(|| DirListing::with_capacity(1024));
 
                     let t_scan = Instant::now();
-                    let outcome = if let Some((zip_file, inner_dir)) = split_archive_path(&req.dir) {
+                    let outcome = if crate::recycle::is_recycle_bin_path(&req.dir) {
+                        match crate::recycle::scan_recycle_bin(&mut listing) {
+                            Ok((recycle_meta, scanned)) => {
+                                let scan_ms = t_scan.elapsed().as_secs_f64() * 1000.0;
+                                let t_sort = Instant::now();
+                                listing.sort_view_parallel(req.sort_key, req.sort_asc);
+                                let sort_ms = t_sort.elapsed().as_secs_f64() * 1000.0;
+                                Ok(ScanPayload {
+                                    listing,
+                                    syscalls: scanned,
+                                    scan_ms,
+                                    sort_ms,
+                                    is_zip: false,
+                                    is_recycle: true,
+                                    recycle_meta,
+                                })
+                            }
+                            Err(err) => {
+                                spare = Some(listing);
+                                Err(err)
+                            }
+                        }
+                    } else if let Some((zip_file, inner_dir)) = split_archive_path(&req.dir) {
                         match scan_archive_dir(&zip_file, &inner_dir, &mut listing) {
                             Ok(cd_entries) => {
                                 let scan_ms = t_scan.elapsed().as_secs_f64() * 1000.0;
@@ -110,6 +134,8 @@ impl IoWorker {
                                     scan_ms,
                                     sort_ms,
                                     is_zip: true,
+                                    is_recycle: false,
+                                    recycle_meta: Vec::new(),
                                 })
                             }
                             Err(err) => {
@@ -148,6 +174,8 @@ impl IoWorker {
                                     scan_ms,
                                     sort_ms,
                                     is_zip: false,
+                                    is_recycle: false,
+                                    recycle_meta: Vec::new(),
                                 })
                             }
                             Err(err) => {
@@ -221,4 +249,5 @@ impl IoWorker {
         let _ = self.recycle_tx.send(listing);
     }
 }
+
 

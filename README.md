@@ -7,13 +7,13 @@
 A native Windows file manager in Rust, drawn directly with Win32 + GDI.
 No UI framework. No Electron. No webview. A 3.2 MB exe that idles at 7–11 MB of RAM.
 
-[![Version](https://img.shields.io/badge/version-v0.1.0-2ea44f.svg)](https://github.com/Mrp168/fastfm/releases)
+[![Version](https://img.shields.io/badge/version-v0.1.1-2ea44f.svg)](https://github.com/Mrp168/fastfm/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%2B%20ARM64-lightgrey.svg)](#download)
 [![Build](https://github.com/Mrp168/fastfm/actions/workflows/build.yml/badge.svg)](https://github.com/Mrp168/fastfm/actions/workflows/build.yml)
 
-[![Download fastfm for Windows](https://img.shields.io/badge/Download_for_Windows-1.44_MB_portable_ZIP-2ea44f?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/Mrp168/fastfm/releases/tag/v0.1.0)
+[![Download fastfm for Windows](https://img.shields.io/badge/Download_for_Windows-MSI_Installer_%7C_Portable_ZIP-2ea44f?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/Mrp168/fastfm/releases/tag/v0.1.1)
 
 </div>
 
@@ -47,12 +47,12 @@ Most modern file managers carry a heavy UI stack between you and your files. fas
 
 ## Download
 
-**[fastfm v0.1.0](https://github.com/Mrp168/fastfm/releases/tag/v0.1.0)** — first stable release, for Windows x64 and ARM64:
+**[fastfm v0.1.1](https://github.com/Mrp168/fastfm/releases/tag/v0.1.1)** — first stable release, for Windows x64 and ARM64:
 
 | | Installer | Portable |
 | --- | --- | --- |
-| Windows x64 | [fastfm-v0.1.0-windows-x64-setup.exe](https://github.com/Mrp168/fastfm/releases/download/v0.1.0/fastfm-v0.1.0-windows-x64-setup.exe) (3.04 MB) | [fastfm-v0.1.0-windows-x64-portable.zip](https://github.com/Mrp168/fastfm/releases/download/v0.1.0/fastfm-v0.1.0-windows-x64-portable.zip) (1.44 MB) |
-| Windows ARM64 | [fastfm-v0.1.0-windows-arm64-setup.exe](https://github.com/Mrp168/fastfm/releases/download/v0.1.0/fastfm-v0.1.0-windows-arm64-setup.exe) (2.95 MB) | [fastfm-v0.1.0-windows-arm64-portable.zip](https://github.com/Mrp168/fastfm/releases/download/v0.1.0/fastfm-v0.1.0-windows-arm64-portable.zip) (1.36 MB) |
+| Windows x64 | [fastfm-v0.1.1-windows-x64.msi](https://github.com/Mrp168/fastfm/releases/download/v0.1.1/fastfm-v0.1.1-windows-x64.msi) | [fastfm-v0.1.1-windows-x64-portable.zip](https://github.com/Mrp168/fastfm/releases/download/v0.1.1/fastfm-v0.1.1-windows-x64-portable.zip) |
+| Windows ARM64 | [fastfm-v0.1.1-windows-arm64.msi](https://github.com/Mrp168/fastfm/releases/download/v0.1.1/fastfm-v0.1.1-windows-arm64.msi) | [fastfm-v0.1.1-windows-arm64-portable.zip](https://github.com/Mrp168/fastfm/releases/download/v0.1.1/fastfm-v0.1.1-windows-arm64-portable.zip) |
 
 The portable ZIP needs no installation — unzip and run `fastfm.exe`.
 

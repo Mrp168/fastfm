@@ -170,6 +170,7 @@ pub fn uninstall_shell_menu() -> Result<(), String> {
 }
 
 /// If another fastfm window is already running, forward `dir` via WM_COPYDATA and return true.
+#[allow(dead_code)]
 pub fn try_forward_to_existing(dir: &str) -> bool {
     if dir.is_empty() {
         return false;
@@ -305,14 +306,47 @@ fn notify_shell_assoc_changed() {
     }
 }
 
-const DEFAULT_FM_CMD_KEYS: [&str; 6] = [
+const DEFAULT_FM_CMD_KEYS: [&str; 11] = [
+    r"Software\Classes\Directory\shell\open\command",
+    r"Software\Classes\Directory\shell\explore\command",
+    r"Software\Classes\Directory\shell\opennewwindow\command",
+    r"Software\Classes\Directory\shell\opennewtab\command",
+    r"Software\Classes\Drive\shell\open\command",
+    r"Software\Classes\Drive\shell\explore\command",
+    r"Software\Classes\Drive\shell\opennewwindow\command",
+    r"Software\Classes\Drive\shell\opennewtab\command",
+    r"Software\Classes\LibraryFolder\shell\open\command",
+    r"Software\Classes\LibraryFolder\shell\explore\command",
+    r"Software\Classes\LibraryFolder\shell\opennewwindow\command",
+];
+
+// Older versions wrote Folder\shell\* overrides, which also hijacked virtual shell items
+// like Recycle Bin, Control Panel, and Network. Clean those up safely on install/uninstall.
+const LEGACY_FOLDER_CMD_KEYS: [&str; 4] = [
     r"Software\Classes\Folder\shell\open\command",
     r"Software\Classes\Folder\shell\explore\command",
     r"Software\Classes\Folder\shell\opennewwindow\command",
     r"Software\Classes\Folder\shell\opennewtab\command",
-    r"Software\Classes\Directory\shell\open\command",
-    r"Software\Classes\Drive\shell\open\command",
 ];
+
+fn cleanup_legacy_folder_keys() -> Result<(), String> {
+    for key in LEGACY_FOLDER_CMD_KEYS {
+        let ours = reg_get_sz(key, None)
+            .map(|v| v.to_ascii_lowercase().contains("fastfm.exe"))
+            .unwrap_or(false)
+            || reg_get_sz(key, Some("DelegateExecute"))
+                .map(|v| v.is_empty())
+                .unwrap_or(false);
+        if ours {
+            let w = to_wide_null(key);
+            let rc = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, w.as_ptr()) };
+            if rc != 0 && rc != 2 {
+                return Err(format!("RegDeleteTree({key}) failed: {rc}"));
+            }
+        }
+    }
+    Ok(())
+}
 
 const WIN_E_CLSID_BASE: &str =
     r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}";
@@ -327,8 +361,49 @@ const THIS_PC_CMD_KEYS: [&str; 3] = [
     r"Software\Classes\CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\shell\explore\command",
     r"Software\Classes\CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\shell\opennewwindow\command",
 ];
+const USER_FILES_CLSID_BASE: &str =
+    r"Software\Classes\CLSID\{59031a47-3f72-44a7-89c5-5595fe6b30ee}";
+const HOME_CLSID_BASE: &str =
+    r"Software\Classes\CLSID\{f874310e-b6b7-47dc-bc84-b9e6b38f5903}";
+const QUICK_ACCESS_CLSID_BASE: &str =
+    r"Software\Classes\CLSID\{679f85cb-0220-4080-b29b-5540cc05aab6}";
+const PROFILE_CLSID_CMD_KEYS: [&str; 9] = [
+    r"Software\Classes\CLSID\{59031a47-3f72-44a7-89c5-5595fe6b30ee}\shell\open\command",
+    r"Software\Classes\CLSID\{59031a47-3f72-44a7-89c5-5595fe6b30ee}\shell\explore\command",
+    r"Software\Classes\CLSID\{59031a47-3f72-44a7-89c5-5595fe6b30ee}\shell\opennewwindow\command",
+    r"Software\Classes\CLSID\{f874310e-b6b7-47dc-bc84-b9e6b38f5903}\shell\open\command",
+    r"Software\Classes\CLSID\{f874310e-b6b7-47dc-bc84-b9e6b38f5903}\shell\explore\command",
+    r"Software\Classes\CLSID\{f874310e-b6b7-47dc-bc84-b9e6b38f5903}\shell\opennewwindow\command",
+    r"Software\Classes\CLSID\{679f85cb-0220-4080-b29b-5540cc05aab6}\shell\open\command",
+    r"Software\Classes\CLSID\{679f85cb-0220-4080-b29b-5540cc05aab6}\shell\explore\command",
+    r"Software\Classes\CLSID\{679f85cb-0220-4080-b29b-5540cc05aab6}\shell\opennewwindow\command",
+];
+const RECYCLE_BIN_CLSID_BASE: &str =
+    r"Software\Classes\CLSID\{645FF040-5081-101B-9F08-00AA002F954E}";
+const RECYCLE_BIN_CMD_KEYS: [&str; 3] = [
+    r"Software\Classes\CLSID\{645FF040-5081-101B-9F08-00AA002F954E}\shell\open\command",
+    r"Software\Classes\CLSID\{645FF040-5081-101B-9F08-00AA002F954E}\shell\explore\command",
+    r"Software\Classes\CLSID\{645FF040-5081-101B-9F08-00AA002F954E}\shell\opennewwindow\command",
+];
+const ALL_CLSID_BASES: [&str; 6] = [
+    WIN_E_CLSID_BASE,
+    THIS_PC_CLSID_BASE,
+    USER_FILES_CLSID_BASE,
+    HOME_CLSID_BASE,
+    QUICK_ACCESS_CLSID_BASE,
+    RECYCLE_BIN_CLSID_BASE,
+];
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_HOOK_VALUE: &str = "fastfm_hook";
+
+fn quote_cli_path_arg(path: &str) -> String {
+    let trimmed = path.trim();
+    if trimmed.ends_with('\\') {
+        format!("\"{trimmed}\\\"")
+    } else {
+        format!("\"{trimmed}\"")
+    }
+}
 
 pub fn is_shell_menu_installed() -> bool {
     reg_get_sz(r"Software\Classes\Directory\shell\fastfm\command", None)
@@ -342,9 +417,10 @@ pub fn is_default_file_manager() -> bool {
         .unwrap_or(false)
 }
 
-/// Register fastfm as the current user's default Windows file manager (Folder, Directory, Drive, Win+E).
+/// Register fastfm as the current user's default Windows file manager (Folder, Directory, Drive, Win+E, Explorer redirects).
 /// Uses HKCU only (no admin required) and leaves HKLM untouched for instant rollback.
 pub fn install_default_file_manager(exe_path: &Path) -> Result<(), String> {
+    cleanup_legacy_folder_keys()?;
     let exe = exe_path.to_string_lossy();
     let open_cmd = format!("\"{exe}\" \"%1\"");
     let win_e_cmd = format!("\"{exe}\"");
@@ -372,10 +448,27 @@ pub fn install_default_file_manager(exe_path: &Path) -> Result<(), String> {
             .map_err(|e| format!("RegSetValue({key}\\DelegateExecute) failed: {e}"))?;
     }
 
+    let home = std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\".to_string());
+    let profile_cmd = format!("\"{exe}\" {}", quote_cli_path_arg(&home));
+    for key in PROFILE_CLSID_CMD_KEYS {
+        reg_set_sz(key, None, &profile_cmd)
+            .map_err(|e| format!("RegSetValue({key}) failed: {e}"))?;
+        reg_set_sz(key, Some("DelegateExecute"), "")
+            .map_err(|e| format!("RegSetValue({key}\\DelegateExecute) failed: {e}"))?;
+    }
+
+    let recycle_cmd = format!("\"{exe}\" \"{}\"", crate::recycle::RECYCLE_BIN_PATH);
+    for key in RECYCLE_BIN_CMD_KEYS {
+        reg_set_sz(key, None, &recycle_cmd)
+            .map_err(|e| format!("RegSetValue({key}) failed: {e}"))?;
+        reg_set_sz(key, Some("DelegateExecute"), "")
+            .map_err(|e| format!("RegSetValue({key}\\DelegateExecute) failed: {e}"))?;
+    }
+
     let hook_cmd = format!("\"{exe}\" --win-e-hook");
     reg_set_sz(RUN_KEY, Some(RUN_HOOK_VALUE), &hook_cmd)
         .map_err(|e| format!("RegSetValue(Run\\{RUN_HOOK_VALUE}) failed: {e}"))?;
-    crate::win_e_hook::start_hook_daemon(exe_path);
+    crate::win_e_hook::restart_hook_daemon(exe_path);
 
     notify_shell_assoc_changed();
     Ok(())
@@ -386,6 +479,7 @@ pub fn uninstall_default_file_manager() -> Result<(), String> {
     crate::win_e_hook::stop_hook_daemon();
     reg_delete_value(RUN_KEY, RUN_HOOK_VALUE)
         .map_err(|e| format!("RegDeleteValue(Run\\{RUN_HOOK_VALUE}) failed: {e}"))?;
+    cleanup_legacy_folder_keys()?;
     for key in DEFAULT_FM_CMD_KEYS {
         let w = to_wide_null(key);
         let rc = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, w.as_ptr()) };
@@ -393,7 +487,7 @@ pub fn uninstall_default_file_manager() -> Result<(), String> {
             return Err(format!("RegDeleteTree({key}) failed: {rc}"));
         }
     }
-    for clsid_base in [WIN_E_CLSID_BASE, THIS_PC_CLSID_BASE] {
+    for clsid_base in ALL_CLSID_BASES {
         let clsid_w = to_wide_null(clsid_base);
         let rc = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, clsid_w.as_ptr()) };
         if rc != 0 && rc != 2 {
@@ -407,6 +501,9 @@ pub fn uninstall_default_file_manager() -> Result<(), String> {
 /// Maps browsable Windows shell namespaces (This PC, User's Files, Home/Quick Access)
 /// to real filesystem paths so fastfm handles them directly instead of bouncing to Explorer.
 pub fn resolve_shell_namespace(arg: &str) -> Option<String> {
+    if crate::recycle::is_recycle_bin_str(arg) {
+        return Some(crate::recycle::RECYCLE_BIN_PATH.to_string());
+    }
     let low = arg.trim().trim_matches('"').to_ascii_lowercase();
     if low.contains("{20d04fe0-3aea-1069-a2d8-08002b30309d}") || low == "shell:mycomputerfolder" {
         return Some("C:\\".to_string());
@@ -428,12 +525,35 @@ pub fn resolve_shell_namespace(arg: &str) -> Option<String> {
             return Some(format!("{home}\\Downloads"));
         }
     }
+    if low == "shell:personal" || low == "shell:documentslibrary" {
+        if let Ok(home) = std::env::var("USERPROFILE") {
+            return Some(format!("{home}\\Documents"));
+        }
+    }
+    if low == "shell:my pictures" || low == "shell:pictureslibrary" {
+        if let Ok(home) = std::env::var("USERPROFILE") {
+            return Some(format!("{home}\\Pictures"));
+        }
+    }
+    if low == "shell:my video" || low == "shell:videoslibrary" {
+        if let Ok(home) = std::env::var("USERPROFILE") {
+            return Some(format!("{home}\\Videos"));
+        }
+    }
+    if low == "shell:my music" || low == "shell:musiclibrary" {
+        if let Ok(home) = std::env::var("USERPROFILE") {
+            return Some(format!("{home}\\Music"));
+        }
+    }
     None
 }
 
 /// True for shell virtual namespaces (Control Panel, Recycle Bin, Network, ms-settings, etc.)
 /// that should be forwarded back to explorer.exe when fastfm is registered as default FM.
 pub fn is_windows_virtual_path(arg: &str) -> bool {
+    if crate::recycle::is_recycle_bin_str(arg) {
+        return false;
+    }
     let s = arg.trim().trim_matches('"');
     let low = s.to_ascii_lowercase();
     s.starts_with("::")
@@ -743,3 +863,6 @@ pub fn show_properties_dialog(hwnd: *mut c_void, path: &Path) -> bool {
     };
     unsafe { ShellExecuteExW(&mut sei) != 0 }
 }
+
+
+

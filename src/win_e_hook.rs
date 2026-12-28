@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
@@ -13,7 +15,28 @@ const WM_KEYDOWN: usize = 0x0100;
 const WM_KEYUP: usize = 0x0101;
 const WM_SYSKEYDOWN: usize = 0x0104;
 const WM_SYSKEYUP: usize = 0x0105;
+const WM_TIMER: u32 = 0x0113;
 const WM_APP_LAUNCH_WINE: u32 = 0x8061;
+const WM_APP_EXPLORER_WINDOW: u32 = 0x8062;
+
+const EXPLORER_POLL_TIMER_ID: usize = 1;
+const EXPLORER_POLL_MS: u32 = 35;
+const EXPLORER_SELECT_WAIT_MS: u64 = 100;
+const EXPLORER_GIVEUP_MS: u64 = 550;
+
+const EVENT_OBJECT_CREATE: u32 = 0x8000;
+const EVENT_OBJECT_SHOW: u32 = 0x8002;
+const OBJID_WINDOW: i32 = 0;
+const CHILDID_SELF: i32 = 0;
+const WINEVENT_OUTOFCONTEXT: u32 = 0x0000;
+const WINEVENT_SKIPOWNPROCESS: u32 = 0x0002;
+
+const COINIT_APARTMENTTHREADED: u32 = 0x2;
+const CLSCTX_ALL: u32 = 0x17;
+const VT_DISPATCH: u16 = 9;
+const VT_UNKNOWN: u16 = 13;
+const SVGIO_SELECTION: u32 = 0x0000_0001;
+const SIGDN_FILESYSPATH: u32 = 0x8005_8000;
 
 const VK_SHIFT: i32 = 0x10;
 const VK_CONTROL: i32 = 0x11;
@@ -28,6 +51,146 @@ const ASFW_ANY: u32 = 0xFFFF_FFFF;
 static HOOK_HWND: AtomicIsize = AtomicIsize::new(0);
 static SWALLOW_E_UP: AtomicBool = AtomicBool::new(false);
 static LAST_TRIGGER_MS: AtomicU64 = AtomicU64::new(0);
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Guid {
+    data1: u32,
+    data2: u16,
+    data3: u16,
+    data4: [u8; 8],
+}
+
+const CLSID_SHELL_WINDOWS: Guid = Guid {
+    data1: 0x9BA0_5972,
+    data2: 0xF6A8,
+    data3: 0x11CF,
+    data4: [0xA4, 0x42, 0x00, 0xA0, 0xC9, 0x0A, 0x8F, 0x39],
+};
+const IID_ISHELL_WINDOWS: Guid = Guid {
+    data1: 0x85CB_6900,
+    data2: 0x4D95,
+    data3: 0x11CF,
+    data4: [0x96, 0x0C, 0x00, 0x80, 0xC7, 0xF4, 0xEE, 0x85],
+};
+const IID_IENUM_VARIANT: Guid = Guid {
+    data1: 0x0002_0404,
+    data2: 0x0000,
+    data3: 0x0000,
+    data4: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
+};
+const IID_IWEB_BROWSER_APP: Guid = Guid {
+    data1: 0x0002_DF05,
+    data2: 0x0000,
+    data3: 0x0000,
+    data4: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
+};
+const IID_ISERVICE_PROVIDER: Guid = Guid {
+    data1: 0x6D51_40C1,
+    data2: 0x7436,
+    data3: 0x11CE,
+    data4: [0x80, 0x34, 0x00, 0xAA, 0x00, 0x60, 0x09, 0xFA],
+};
+const SID_STOP_LEVEL_BROWSER: Guid = Guid {
+    data1: 0x4C96_BE40,
+    data2: 0x915C,
+    data3: 0x11CF,
+    data4: [0x99, 0xD3, 0x00, 0xAA, 0x00, 0x4A, 0xE8, 0x37],
+};
+const IID_ISHELL_BROWSER: Guid = Guid {
+    data1: 0x0002_14E2,
+    data2: 0x0000,
+    data3: 0x0000,
+    data4: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
+};
+const IID_IFOLDER_VIEW: Guid = Guid {
+    data1: 0xCDE7_25B0,
+    data2: 0xCCC9,
+    data3: 0x4519,
+    data4: [0x91, 0x7E, 0x32, 0x5D, 0x72, 0xFA, 0xB4, 0xCE],
+};
+const IID_ISHELL_ITEM_ARRAY: Guid = Guid {
+    data1: 0xB63E_A76D,
+    data2: 0x1F85,
+    data3: 0x456F,
+    data4: [0xA1, 0x9C, 0x48, 0x15, 0x9E, 0xFA, 0x85, 0x8B],
+};
+
+#[repr(C)]
+struct Variant {
+    vt: u16,
+    w_reserved1: u16,
+    w_reserved2: u16,
+    w_reserved3: u16,
+    data: [usize; 2],
+}
+
+impl Default for Variant {
+    fn default() -> Self {
+        Self {
+            vt: 0,
+            w_reserved1: 0,
+            w_reserved2: 0,
+            w_reserved3: 0,
+            data: [0; 2],
+        }
+    }
+}
+
+impl Drop for Variant {
+    fn drop(&mut self) {
+        if self.vt != 0 {
+            unsafe {
+                let _ = VariantClear(self);
+            }
+        }
+    }
+}
+
+struct ComPtr(*mut c_void);
+
+impl ComPtr {
+    #[inline]
+    fn as_ptr(&self) -> *mut c_void {
+        self.0
+    }
+}
+
+impl Drop for ComPtr {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                let release: unsafe extern "system" fn(*mut c_void) -> u32 =
+                    std::mem::transmute(vtable_fn(self.0, 2));
+                release(self.0);
+            }
+        }
+    }
+}
+
+struct Bstr(*mut u16);
+
+impl Drop for Bstr {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                SysFreeString(self.0);
+            }
+        }
+    }
+}
+
+struct CoStr(*mut u16);
+
+impl Drop for CoStr {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                CoTaskMemFree(self.0 as *mut c_void);
+            }
+        }
+    }
+}
 
 #[repr(C)]
 struct KbdLlHookStruct {
@@ -73,6 +236,39 @@ extern "system" {
 }
 
 #[allow(non_snake_case, clashing_extern_declarations)]
+#[link(name = "ole32")]
+extern "system" {
+    fn CoInitializeEx(pvReserved: *mut c_void, dwCoInit: u32) -> i32;
+    fn CoUninitialize();
+    fn CoCreateInstance(
+        rclsid: *const Guid,
+        pUnkOuter: *mut c_void,
+        dwClsContext: u32,
+        riid: *const Guid,
+        ppv: *mut *mut c_void,
+    ) -> i32;
+    fn CoTaskMemFree(pv: *mut c_void);
+}
+
+#[allow(non_snake_case, clashing_extern_declarations)]
+#[link(name = "oleaut32")]
+extern "system" {
+    fn VariantClear(pvarg: *mut Variant) -> i32;
+    fn SysFreeString(bstrString: *mut u16);
+}
+
+#[allow(non_snake_case, clashing_extern_declarations)]
+#[link(name = "shlwapi")]
+extern "system" {
+    fn PathCreateFromUrlW(
+        pszUrl: *const u16,
+        pszPath: *mut u16,
+        pcchPath: *mut u32,
+        dwFlags: u32,
+    ) -> i32;
+}
+
+#[allow(non_snake_case, clashing_extern_declarations)]
 #[link(name = "user32")]
 extern "system" {
     fn RegisterClassExW(lpwcx: *const WndClassExW) -> u16;
@@ -111,9 +307,71 @@ extern "system" {
     ) -> *mut c_void;
     fn UnhookWindowsHookEx(hhk: *mut c_void) -> i32;
     fn CallNextHookEx(hhk: *mut c_void, nCode: i32, wParam: usize, lParam: isize) -> isize;
+    fn SetWinEventHook(
+        eventMin: u32,
+        eventMax: u32,
+        hmodWinEventProc: *mut c_void,
+        pfnWinEventProc: Option<
+            unsafe extern "system" fn(*mut c_void, u32, *mut c_void, i32, i32, u32, u32),
+        >,
+        idProcess: u32,
+        idThread: u32,
+        dwFlags: u32,
+    ) -> *mut c_void;
+    fn UnhookWinEvent(hWinEventHook: *mut c_void) -> i32;
+    fn GetClassNameW(hWnd: *mut c_void, lpClassName: *mut u16, nMaxCount: i32) -> i32;
+    fn IsWindow(hWnd: *mut c_void) -> i32;
+    fn SetTimer(hWnd: *mut c_void, nIDEvent: usize, uElapse: u32, lpTimerFunc: *mut c_void)
+        -> usize;
+    fn KillTimer(hWnd: *mut c_void, uIDEvent: usize) -> i32;
     fn GetAsyncKeyState(vKey: i32) -> i16;
     fn keybd_event(bVk: u8, bScan: u8, dwFlags: u32, dwExtraInfo: usize);
     fn AllowSetForegroundWindow(dwProcessId: u32) -> i32;
+}
+
+#[inline]
+unsafe fn vtable_fn(obj: *mut c_void, slot: usize) -> *const c_void {
+    let vtbl = *(obj as *const *const *const c_void);
+    *vtbl.add(slot)
+}
+
+unsafe fn com_qi(obj: *mut c_void, iid: &Guid) -> Option<ComPtr> {
+    let qi: unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> i32 =
+        std::mem::transmute(vtable_fn(obj, 0));
+    let mut out = std::ptr::null_mut();
+    if qi(obj, iid, &mut out) >= 0 && !out.is_null() {
+        Some(ComPtr(out))
+    } else {
+        None
+    }
+}
+
+unsafe fn read_wide_z(ptr: *const u16) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    let mut len = 0usize;
+    while len < 32_768 && *ptr.add(len) != 0 {
+        len += 1;
+    }
+    String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len))
+}
+
+struct PendingExplorer {
+    hwnd: usize,
+    first_seen_ms: u64,
+    url_seen_ms: Option<u64>,
+}
+
+#[derive(Default)]
+struct ExplorerWatcher {
+    pending: Vec<PendingExplorer>,
+    handled: HashMap<usize, u64>,
+    timer_active: bool,
+}
+
+thread_local! {
+    static EXPLORER_WATCHER: RefCell<ExplorerWatcher> = RefCell::new(ExplorerWatcher::default());
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -150,24 +408,365 @@ pub fn stop_hook_daemon() {
     }
 }
 
-fn launch_or_focus_fastfm() {
+pub fn restart_hook_daemon(exe_path: &Path) {
+    if !find_hook_window().is_null() {
+        stop_hook_daemon();
+        for _ in 0..20 {
+            if find_hook_window().is_null() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+    start_hook_daemon(exe_path);
+}
+
+fn open_in_fastfm(path: &str, select_item: bool) {
     unsafe {
         let _ = AllowSetForegroundWindow(ASFW_ANY);
     }
-    let home = std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\".to_string());
-    if crate::shell_int::try_forward_to_existing(&home) {
+    if crate::shell_int::try_forward_to_existing_ex(path, select_item) {
         return;
     }
     let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("fastfm.exe"));
     use std::os::windows::process::CommandExt;
     use std::process::Stdio;
     const DETACHED_PROCESS: u32 = 0x0000_0008;
-    let _ = std::process::Command::new(exe)
+    let mut cmd = std::process::Command::new(exe);
+    if select_item {
+        cmd.arg("/select").arg(path);
+    } else if !path.is_empty() {
+        cmd.arg(path);
+    }
+    let _ = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .creation_flags(DETACHED_PROCESS)
         .spawn();
+}
+
+fn launch_or_focus_fastfm() {
+    let home = std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\".to_string());
+    open_in_fastfm(&home, false);
+}
+
+fn is_cabinet_window(hwnd: *mut c_void) -> bool {
+    if hwnd.is_null() {
+        return false;
+    }
+    let mut buf = [0u16; 32];
+    let n = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+    if n != 13 {
+        return false;
+    }
+    const CABINET: &[u8; 13] = b"CabinetWClass";
+    for i in 0..13 {
+        if buf[i] != CABINET[i] as u16 {
+            return false;
+        }
+    }
+    true
+}
+
+struct ExplorerMatch {
+    folder_path: String,
+    selected_path: Option<String>,
+    wb_app: ComPtr,
+}
+
+unsafe fn query_selected_item_path(wb_app: *mut c_void) -> Option<String> {
+    let sp = com_qi(wb_app, &IID_ISERVICE_PROVIDER)?;
+    let query_service: unsafe extern "system" fn(
+        *mut c_void,
+        *const Guid,
+        *const Guid,
+        *mut *mut c_void,
+    ) -> i32 = std::mem::transmute(vtable_fn(sp.as_ptr(), 3));
+
+    let mut sb_raw = std::ptr::null_mut();
+    if query_service(
+        sp.as_ptr(),
+        &SID_STOP_LEVEL_BROWSER,
+        &IID_ISHELL_BROWSER,
+        &mut sb_raw,
+    ) < 0
+        || sb_raw.is_null()
+    {
+        return None;
+    }
+    let sb = ComPtr(sb_raw);
+
+    let query_active_view: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32 =
+        std::mem::transmute(vtable_fn(sb.as_ptr(), 15));
+    let mut sv_raw = std::ptr::null_mut();
+    if query_active_view(sb.as_ptr(), &mut sv_raw) < 0 || sv_raw.is_null() {
+        return None;
+    }
+    let sv = ComPtr(sv_raw);
+
+    let fv = com_qi(sv.as_ptr(), &IID_IFOLDER_VIEW)?;
+    let items_fn: unsafe extern "system" fn(
+        *mut c_void,
+        u32,
+        *const Guid,
+        *mut *mut c_void,
+    ) -> i32 = std::mem::transmute(vtable_fn(fv.as_ptr(), 8));
+    let mut sia_raw = std::ptr::null_mut();
+    if items_fn(
+        fv.as_ptr(),
+        SVGIO_SELECTION,
+        &IID_ISHELL_ITEM_ARRAY,
+        &mut sia_raw,
+    ) < 0
+        || sia_raw.is_null()
+    {
+        return None;
+    }
+    let sia = ComPtr(sia_raw);
+
+    let get_count: unsafe extern "system" fn(*mut c_void, *mut u32) -> i32 =
+        std::mem::transmute(vtable_fn(sia.as_ptr(), 7));
+    let mut count = 0u32;
+    if get_count(sia.as_ptr(), &mut count) < 0 || count == 0 {
+        return None;
+    }
+
+    let get_item_at: unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> i32 =
+        std::mem::transmute(vtable_fn(sia.as_ptr(), 8));
+    let mut item_raw = std::ptr::null_mut();
+    if get_item_at(sia.as_ptr(), 0, &mut item_raw) < 0 || item_raw.is_null() {
+        return None;
+    }
+    let item = ComPtr(item_raw);
+
+    let get_display_name: unsafe extern "system" fn(*mut c_void, u32, *mut *mut u16) -> i32 =
+        std::mem::transmute(vtable_fn(item.as_ptr(), 5));
+    let mut name_ptr = std::ptr::null_mut();
+    if get_display_name(item.as_ptr(), SIGDN_FILESYSPATH, &mut name_ptr) < 0 || name_ptr.is_null()
+    {
+        return None;
+    }
+    let _guard = CoStr(name_ptr);
+    let path = read_wide_z(name_ptr);
+    if path.is_empty() {
+        None
+    } else {
+        Some(path)
+    }
+}
+
+unsafe fn query_explorer_window(target_hwnd: usize) -> Option<ExplorerMatch> {
+    let mut sw_raw = std::ptr::null_mut();
+    let hr = CoCreateInstance(
+        &CLSID_SHELL_WINDOWS,
+        std::ptr::null_mut(),
+        CLSCTX_ALL,
+        &IID_ISHELL_WINDOWS,
+        &mut sw_raw,
+    );
+    if hr < 0 || sw_raw.is_null() {
+        return None;
+    }
+    let sw = ComPtr(sw_raw);
+
+    let new_enum: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32 =
+        std::mem::transmute(vtable_fn(sw.as_ptr(), 9));
+    let mut unk_raw = std::ptr::null_mut();
+    if new_enum(sw.as_ptr(), &mut unk_raw) < 0 || unk_raw.is_null() {
+        return None;
+    }
+    let unk = ComPtr(unk_raw);
+    let enum_var = com_qi(unk.as_ptr(), &IID_IENUM_VARIANT)?;
+
+    let next_fn: unsafe extern "system" fn(*mut c_void, u32, *mut Variant, *mut u32) -> i32 =
+        std::mem::transmute(vtable_fn(enum_var.as_ptr(), 3));
+
+    loop {
+        let mut var = Variant::default();
+        let mut fetched = 0u32;
+        if next_fn(enum_var.as_ptr(), 1, &mut var, &mut fetched) != 0 || fetched == 0 {
+            break;
+        }
+        if var.vt != VT_DISPATCH && var.vt != VT_UNKNOWN {
+            continue;
+        }
+        let disp = var.data[0] as *mut c_void;
+        if disp.is_null() {
+            continue;
+        }
+        let Some(wb) = com_qi(disp, &IID_IWEB_BROWSER_APP) else {
+            continue;
+        };
+
+        let get_hwnd: unsafe extern "system" fn(*mut c_void, *mut isize) -> i32 =
+            std::mem::transmute(vtable_fn(wb.as_ptr(), 37));
+        let mut win_hwnd = 0isize;
+        if get_hwnd(wb.as_ptr(), &mut win_hwnd) < 0 || win_hwnd as usize != target_hwnd {
+            continue;
+        }
+
+        let get_url: unsafe extern "system" fn(*mut c_void, *mut *mut u16) -> i32 =
+            std::mem::transmute(vtable_fn(wb.as_ptr(), 30));
+        let mut url_raw = std::ptr::null_mut();
+        if get_url(wb.as_ptr(), &mut url_raw) < 0 || url_raw.is_null() {
+            return None;
+        }
+        let _url_guard = Bstr(url_raw);
+        let url_str = read_wide_z(url_raw);
+        if !url_str
+            .get(..7)
+            .map(|p| p.eq_ignore_ascii_case("file://"))
+            .unwrap_or(false)
+        {
+            return None;
+        }
+
+        let mut path_buf = [0u16; 1024];
+        let mut path_len = path_buf.len() as u32;
+        if PathCreateFromUrlW(url_raw, path_buf.as_mut_ptr(), &mut path_len, 0) < 0
+            || path_len == 0
+        {
+            return None;
+        }
+        let end = (path_len as usize).min(path_buf.len());
+        let folder_path = String::from_utf16_lossy(&path_buf[..end])
+            .trim_end_matches('\0')
+            .to_string();
+        if folder_path.is_empty() || !Path::new(&folder_path).exists() {
+            return None;
+        }
+
+        let selected_path = query_selected_item_path(wb.as_ptr())
+            .filter(|p| Path::new(p).exists());
+
+        return Some(ExplorerMatch {
+            folder_path,
+            selected_path,
+            wb_app: wb,
+        });
+    }
+    None
+}
+
+unsafe fn close_explorer_window(wb_app: &ComPtr, hwnd: usize) {
+    let quit_fn: unsafe extern "system" fn(*mut c_void) -> i32 =
+        std::mem::transmute(vtable_fn(wb_app.as_ptr(), 32));
+    if quit_fn(wb_app.as_ptr()) < 0 {
+        PostMessageW(hwnd as *mut c_void, WM_CLOSE, 0, 0);
+    }
+}
+
+fn enqueue_explorer_window(hook_hwnd: *mut c_void, target_hwnd: usize) {
+    let now = unsafe { GetTickCount64() };
+    let mut should_poll = false;
+    EXPLORER_WATCHER.with(|cell| {
+        let mut w = cell.borrow_mut();
+        if w.handled.len() > 128 {
+            w.handled
+                .retain(|&h, &mut ts| unsafe { IsWindow(h as *mut c_void) != 0 } && now.saturating_sub(ts) < 60_000);
+        }
+        if w.handled.contains_key(&target_hwnd) {
+            return;
+        }
+        if !w.pending.iter().any(|p| p.hwnd == target_hwnd) {
+            w.pending.push(PendingExplorer {
+                hwnd: target_hwnd,
+                first_seen_ms: now,
+                url_seen_ms: None,
+            });
+        }
+        if !w.timer_active {
+            unsafe {
+                SetTimer(
+                    hook_hwnd,
+                    EXPLORER_POLL_TIMER_ID,
+                    EXPLORER_POLL_MS,
+                    std::ptr::null_mut(),
+                );
+            }
+            w.timer_active = true;
+        }
+        should_poll = true;
+    });
+    if should_poll {
+        poll_pending_explorers(hook_hwnd);
+    }
+}
+
+fn poll_pending_explorers(hook_hwnd: *mut c_void) {
+    let now = unsafe { GetTickCount64() };
+    let mut redirects: Vec<(String, bool)> = Vec::new();
+
+    EXPLORER_WATCHER.with(|cell| {
+        let mut w = cell.borrow_mut();
+        let pending = std::mem::take(&mut w.pending);
+        let mut still_pending = Vec::with_capacity(pending.len());
+
+        for mut item in pending {
+            if unsafe { IsWindow(item.hwnd as *mut c_void) == 0 } {
+                continue;
+            }
+            if let Some(m) = unsafe { query_explorer_window(item.hwnd) } {
+                if let Some(sel) = m.selected_path {
+                    unsafe {
+                        close_explorer_window(&m.wb_app, item.hwnd);
+                    }
+                    w.handled.insert(item.hwnd, now);
+                    redirects.push((sel, true));
+                } else {
+                    let first_url = *item.url_seen_ms.get_or_insert(now);
+                    if now.saturating_sub(first_url) >= EXPLORER_SELECT_WAIT_MS {
+                        unsafe {
+                            close_explorer_window(&m.wb_app, item.hwnd);
+                        }
+                        w.handled.insert(item.hwnd, now);
+                        redirects.push((m.folder_path, false));
+                    } else {
+                        still_pending.push(item);
+                    }
+                }
+            } else if now.saturating_sub(item.first_seen_ms) >= EXPLORER_GIVEUP_MS {
+                // Virtual shell window (Control Panel, Recycle Bin, Network, This PC) -> leave alone
+                w.handled.insert(item.hwnd, now);
+            } else {
+                still_pending.push(item);
+            }
+        }
+
+        w.pending = still_pending;
+        if w.pending.is_empty() && w.timer_active {
+            unsafe {
+                KillTimer(hook_hwnd, EXPLORER_POLL_TIMER_ID);
+            }
+            w.timer_active = false;
+        }
+    });
+
+    for (path, select_item) in redirects {
+        open_in_fastfm(&path, select_item);
+    }
+}
+
+unsafe extern "system" fn win_event_proc(
+    _hook: *mut c_void,
+    event: u32,
+    hwnd: *mut c_void,
+    id_object: i32,
+    id_child: i32,
+    _event_thread: u32,
+    _event_time: u32,
+) {
+    if (event == EVENT_OBJECT_SHOW || event == EVENT_OBJECT_CREATE)
+        && id_object == OBJID_WINDOW
+        && id_child == CHILDID_SELF
+        && is_cabinet_window(hwnd)
+    {
+        let hook_hwnd = HOOK_HWND.load(Ordering::Relaxed) as *mut c_void;
+        if !hook_hwnd.is_null() {
+            PostMessageW(hook_hwnd, WM_APP_EXPLORER_WINDOW, hwnd as usize, 0);
+        }
+    }
 }
 
 unsafe extern "system" fn ll_kbd_proc(code: i32, wparam: usize, lparam: isize) -> isize {
@@ -218,11 +817,22 @@ unsafe extern "system" fn hook_wndproc(
             launch_or_focus_fastfm();
             0
         }
+        WM_APP_EXPLORER_WINDOW => {
+            enqueue_explorer_window(hwnd, wparam);
+            0
+        }
+        WM_TIMER => {
+            if wparam == EXPLORER_POLL_TIMER_ID {
+                poll_pending_explorers(hwnd);
+            }
+            0
+        }
         WM_CLOSE => {
             DestroyWindow(hwnd);
             0
         }
         WM_DESTROY => {
+            KillTimer(hwnd, EXPLORER_POLL_TIMER_ID);
             HOOK_HWND.store(0, Ordering::SeqCst);
             PostQuitMessage(0);
             0
@@ -237,6 +847,8 @@ pub fn run_hook_loop() -> ! {
     }
 
     unsafe {
+        let com_ok = CoInitializeEx(std::ptr::null_mut(), COINIT_APARTMENTTHREADED) >= 0;
+
         let hinst = GetModuleHandleW(std::ptr::null());
         let cls = wide(HOOK_CLASS);
         let wc = WndClassExW {
@@ -270,6 +882,9 @@ pub fn run_hook_loop() -> ! {
             std::ptr::null_mut(),
         );
         if hwnd.is_null() {
+            if com_ok {
+                CoUninitialize();
+            }
             std::process::exit(1);
         }
         HOOK_HWND.store(hwnd as isize, Ordering::SeqCst);
@@ -277,8 +892,21 @@ pub fn run_hook_loop() -> ! {
         let hhook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_kbd_proc), hinst, 0);
         if hhook.is_null() {
             DestroyWindow(hwnd);
+            if com_ok {
+                CoUninitialize();
+            }
             std::process::exit(1);
         }
+
+        let winevent_hook = SetWinEventHook(
+            EVENT_OBJECT_CREATE,
+            EVENT_OBJECT_SHOW,
+            std::ptr::null_mut(),
+            Some(win_event_proc),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        );
 
         let mut msg = std::mem::zeroed::<Msg>();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
@@ -286,9 +914,26 @@ pub fn run_hook_loop() -> ! {
             DispatchMessageW(&msg);
         }
 
+        if !winevent_hook.is_null() {
+            UnhookWinEvent(winevent_hook);
+        }
         UnhookWindowsHookEx(hhook);
+        if com_ok {
+            CoUninitialize();
+        }
     }
     std::process::exit(0);
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_com_struct_layouts() {
+        assert_eq!(std::mem::size_of::<Guid>(), 16);
+        let expected_variant = if std::mem::size_of::<usize>() == 8 { 24 } else { 16 };
+        assert_eq!(std::mem::size_of::<Variant>(), expected_variant);
+    }
+}
 
