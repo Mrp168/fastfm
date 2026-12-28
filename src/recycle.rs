@@ -75,7 +75,9 @@ pub struct RecycleItemMeta {
     pub data_path: PathBuf,
     pub original_path: PathBuf,
     pub display_name: String,
+    #[allow(dead_code)]
     pub size: u64,
+    #[allow(dead_code)]
     pub deleted_ft: i64,
     pub is_dir: bool,
 }

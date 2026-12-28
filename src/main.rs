@@ -58,11 +58,207 @@ fn exit_cli(code: i32) -> ! {
     std::process::exit(code);
 }
 
+#[cfg(windows)]
+#[repr(C)]
+struct ProcessEntry32W {
+    dw_size: u32,
+    cnt_usage: u32,
+    th32_process_id: u32,
+    th32_default_heap_id: usize,
+    th32_module_id: u32,
+    cnt_threads: u32,
+    th32_parent_process_id: u32,
+    pc_pri_class_base: i32,
+    dw_flags: u32,
+    sz_exe_file: [u16; 260],
+}
+
+#[cfg(windows)]
+fn normalize_exe_cmp(path: &str) -> String {
+    path.strip_prefix(r"\\?\").unwrap_or(path).to_lowercase()
+}
+
+/// Gracefully closes all other running fastfm.exe processes launched from the
+/// same executable path (excluding this process), falling back to termination
+/// if any window fails to exit within 1.5s so MSI never hits file locks.
+#[cfg(windows)]
+fn stop_sibling_fastfm_processes() {
+    use std::ffi::c_void;
+
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    const PROCESS_TERMINATE: u32 = 0x0001;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const WAIT_OBJECT_0: u32 = 0;
+    const WM_CLOSE: u32 = 0x0010;
+    const INVALID_HANDLE: *mut c_void = (-1isize) as *mut c_void;
+
+    #[link(name = "kernel32")]
+    #[allow(non_snake_case)]
+    extern "system" {
+        fn GetCurrentProcessId() -> u32;
+        fn CreateToolhelp32Snapshot(dwFlags: u32, th32ProcessID: u32) -> *mut c_void;
+        fn Process32FirstW(hSnapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(hSnapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
+        fn OpenProcess(dwDesiredAccess: u32, bInheritHandle: i32, dwProcessId: u32) -> *mut c_void;
+        fn QueryFullProcessImageNameW(
+            hProcess: *mut c_void,
+            dwFlags: u32,
+            lpExeName: *mut u16,
+            lpdwSize: *mut u32,
+        ) -> i32;
+        fn WaitForSingleObject(hHandle: *mut c_void, dwMilliseconds: u32) -> u32;
+        fn TerminateProcess(hProcess: *mut c_void, uExitCode: u32) -> i32;
+        fn CloseHandle(hObject: *mut c_void) -> i32;
+    }
+
+    #[link(name = "user32")]
+    #[allow(non_snake_case)]
+    extern "system" {
+        fn EnumWindows(
+            lpEnumFunc: unsafe extern "system" fn(*mut c_void, isize) -> i32,
+            lParam: isize,
+        ) -> i32;
+        fn GetWindowThreadProcessId(hWnd: *mut c_void, lpdwProcessId: *mut u32) -> u32;
+        fn PostMessageW(hWnd: *mut c_void, Msg: u32, wParam: usize, lParam: isize) -> i32;
+    }
+
+    unsafe extern "system" fn close_matching_window(hwnd: *mut c_void, lparam: isize) -> i32 {
+        let pids = &*(lparam as *const Vec<u32>);
+        let mut wpid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut wpid);
+        if pids.contains(&wpid) {
+            let _ = PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        }
+        1
+    }
+
+    let Ok(cur_exe) = std::env::current_exe() else {
+        return;
+    };
+    let target_norm = normalize_exe_cmp(&cur_exe.to_string_lossy());
+
+    unsafe {
+        let my_pid = GetCurrentProcessId();
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap.is_null() || snap == INVALID_HANDLE {
+            return;
+        }
+
+        let mut matched: Vec<(u32, *mut c_void)> = Vec::new();
+        let mut pe = ProcessEntry32W {
+            dw_size: std::mem::size_of::<ProcessEntry32W>() as u32,
+            cnt_usage: 0,
+            th32_process_id: 0,
+            th32_default_heap_id: 0,
+            th32_module_id: 0,
+            cnt_threads: 0,
+            th32_parent_process_id: 0,
+            pc_pri_class_base: 0,
+            dw_flags: 0,
+            sz_exe_file: [0u16; 260],
+        };
+
+        if Process32FirstW(snap, &mut pe) != 0 {
+            loop {
+                let pid = pe.th32_process_id;
+                if pid != 0 && pid != my_pid {
+                    let h = OpenProcess(
+                        PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE,
+                        0,
+                        pid,
+                    );
+                    if !h.is_null() {
+                        let mut buf = [0u16; 1024];
+                        let mut len = buf.len() as u32;
+                        let is_match = if QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) != 0 {
+                            let p = String::from_utf16_lossy(&buf[..len as usize]);
+                            normalize_exe_cmp(&p) == target_norm
+                        } else {
+                            false
+                        };
+                        if is_match {
+                            matched.push((pid, h));
+                        } else {
+                            CloseHandle(h);
+                        }
+                    }
+                }
+                if Process32NextW(snap, &mut pe) == 0 {
+                    break;
+                }
+            }
+        }
+        CloseHandle(snap);
+
+        if matched.is_empty() {
+            return;
+        }
+
+        let pids: Vec<u32> = matched.iter().map(|(pid, _)| *pid).collect();
+        let _ = EnumWindows(close_matching_window, (&pids as *const Vec<u32>) as isize);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+        let mut alive: Vec<*mut c_void> = matched.into_iter().map(|(_, h)| h).collect();
+
+        while !alive.is_empty() && std::time::Instant::now() < deadline {
+            alive.retain(|&h| {
+                if WaitForSingleObject(h, 0) == WAIT_OBJECT_0 {
+                    CloseHandle(h);
+                    false
+                } else {
+                    true
+                }
+            });
+            if !alive.is_empty() {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+
+        for h in alive {
+            let _ = TerminateProcess(h, 0);
+            let _ = WaitForSingleObject(h, 1000);
+            CloseHandle(h);
+        }
+    }
+}
+
+#[cfg(all(test, windows, target_pointer_width = "64"))]
+#[test]
+fn process_entry_32w_abi_size() {
+    assert_eq!(std::mem::size_of::<ProcessEntry32W>(), 568);
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
 
     if args.iter().any(|a| a == "--win-e-hook") {
         win_e_hook::run_hook_loop();
+    }
+
+    if args.iter().any(|a| a == "--msi-uninstall") {
+        win_e_hook::stop_hook_daemon();
+        #[cfg(windows)]
+        stop_sibling_fastfm_processes();
+        let _ = shell_int::uninstall_default_file_manager();
+        let _ = shell_int::uninstall_shell_menu();
+        let _ = std::fs::remove_dir_all(std::env::temp_dir().join("fastfm_recycle_preview"));
+        exit_cli(0);
+    }
+
+    if args.iter().any(|a| a == "--msi-stop") {
+        win_e_hook::stop_hook_daemon();
+        #[cfg(windows)]
+        stop_sibling_fastfm_processes();
+        exit_cli(0);
+    }
+
+    if args.iter().any(|a| a == "--msi-post-install") {
+        let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("fastfm.exe"));
+        if shell_int::is_default_file_manager() {
+            win_e_hook::restart_hook_daemon(&exe);
+        }
+        exit_cli(0);
     }
 
     if args.iter().skip(1).any(|a| a.starts_with("--") || a == "-h" || a == "-V") {

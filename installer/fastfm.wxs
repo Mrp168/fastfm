@@ -38,5 +38,32 @@
         <RegistryValue Root="HKCU" Key="Software\Mrp168\fastfm" Name="shortcut" Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </StandardDirectory>
+
+    <CustomAction
+        Id="MsiUninstallCleanup"
+        FileRef="FastFmBinary"
+        ExeCommand="--msi-uninstall"
+        Execute="immediate"
+        Return="ignore" />
+
+    <CustomAction
+        Id="MsiUpgradeStop"
+        FileRef="FastFmBinary"
+        ExeCommand="--msi-stop"
+        Execute="immediate"
+        Return="ignore" />
+
+    <CustomAction
+        Id="MsiPostInstall"
+        FileRef="FastFmBinary"
+        ExeCommand="--msi-post-install"
+        Execute="immediate"
+        Return="asyncNoWait" />
+
+    <InstallExecuteSequence>
+      <Custom Action="MsiUninstallCleanup" Before="InstallValidate" Condition='REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE' />
+      <Custom Action="MsiUpgradeStop" Before="InstallValidate" Condition='REMOVE="ALL" AND UPGRADINGPRODUCTCODE' />
+      <Custom Action="MsiPostInstall" After="InstallFinalize" Condition='WIX_UPGRADE_DETECTED AND NOT REMOVE="ALL"' />
+    </InstallExecuteSequence>
   </Package>
 </Wix>

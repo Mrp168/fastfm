@@ -249,6 +249,7 @@ Optional CLI Flags:
             if (Test-Path $MsiPath) { Remove-Item -Force $MsiPath }
             & $Wix build (Join-Path $RepoRoot "installer\fastfm.wxs") `
                 -arch $t.Name `
+                -pdbtype none `
                 -d "AppVersion=$MsiVersion" `
                 -d "BinPath=$BinPath" `
                 -d "IconPath=$(Join-Path $RepoRoot 'assets\fastfm.ico')" `
@@ -263,7 +264,7 @@ Optional CLI Flags:
 
 # 3. SHA256SUMS.txt
 $Artifacts = Get-ChildItem -Path $DistDir -File |
-    Where-Object { $_.Name -like "fastfm-v$Version-*" } |
+    Where-Object { $_.Name -like "fastfm-v$Version-*" -and ($_.Extension -in ".msi", ".zip") } |
     Sort-Object Name
 
 $Sums = foreach ($f in $Artifacts) {
