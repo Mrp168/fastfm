@@ -21,9 +21,7 @@
 
 ![fastfm در حال نمایش پوشه خانه با اندازه‌های فوری پوشه‌ها](docs/screenshot.png)
 
-> [!IMPORTANT]
-> **fastfm را فقط از [Releases](https://github.com/Mrp168/fastfm/releases) همین مخزن دانلود کنید.**
-> نسخه‌هایی که جای دیگری میزبانی می‌شوند از ما نیستند. هر انتشار یک فایل `SHA256SUMS.txt` دارد — دانلودتان را با آن بررسی کنید.
+> **⚠️ مهم:** **fastfm را فقط از [Releases](https://github.com/Mrp168/fastfm/releases) همین مخزن دانلود کنید.** نسخه‌هایی که جای دیگری میزبانی می‌شوند از ما نیستند. هر انتشار یک فایل `SHA256SUMS.txt` دارد — دانلودتان را با آن بررسی کنید.
 
 ## چرا یک مدیر فایل دیگر؟
 
@@ -61,8 +59,8 @@ fastfm به‌صورت عادی با کاربر استاندارد اجرا می
 یکپارچه‌سازی اختیاری با پوسته (منوی راست‌کلیک اکسپلورر):
 
 ```powershell
-.\fastfm.exe --install-shell # افزودن
-.\fastfm.exe --uninstall-shell # حذف
+.\fastfm.exe --install-shell # add
+.\fastfm.exe --uninstall-shell # remove
 ```
 
 ## بنچمارک‌ها
