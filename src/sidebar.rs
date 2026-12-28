@@ -60,6 +60,7 @@ pub struct QuickItem {
     pub label_utf16: Vec<u16>,
     pub path: PathBuf,
     pub path_norm: String,
+    pub is_pinned: bool,
 }
 
 pub struct DriveItem {
@@ -159,6 +160,10 @@ fn read_user_shell_folder(hkey: isize, value_name: &str) -> Option<PathBuf> {
 
 impl SidebarData {
     pub fn load() -> Self {
+        Self::load_with_pins(&[])
+    }
+
+    pub fn load_with_pins(pinned_folders: &[String]) -> Self {
         let mut quick = Vec::new();
         let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
 
@@ -168,6 +173,7 @@ impl SidebarData {
                     label_utf16: "Home".encode_utf16().collect(),
                     path_norm: norm_path(h),
                     path: h.clone(),
+                    is_pinned: false,
                 });
             }
         }
@@ -214,6 +220,7 @@ impl SidebarData {
                     label_utf16: label.encode_utf16().collect(),
                     path_norm: norm_path(&p),
                     path: p,
+                    is_pinned: false,
                 });
             }
         }
@@ -224,11 +231,39 @@ impl SidebarData {
             }
         }
 
+        for raw_pin in pinned_folders {
+            let trimmed = raw_pin.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let p = PathBuf::from(trimmed);
+            if crate::recycle::is_recycle_bin_path(&p) {
+                continue;
+            }
+            let pn = norm_path(&p);
+            if quick.iter().any(|q| q.path_norm == pn) {
+                continue;
+            }
+            let label = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| trimmed.to_string());
+            quick.push(QuickItem {
+                label_utf16: label.encode_utf16().collect(),
+                path_norm: pn,
+                path: p,
+                is_pinned: true,
+            });
+        }
+
         let rb_path = PathBuf::from(crate::recycle::RECYCLE_BIN_PATH);
         quick.push(QuickItem {
             label_utf16: "Recycle Bin".encode_utf16().collect(),
             path_norm: norm_path(&rb_path),
             path: rb_path,
+            is_pinned: false,
         });
 
         let mut drives = Vec::new();

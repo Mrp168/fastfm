@@ -37,6 +37,10 @@ const CMD_OPEN_FILE_LOCATION: u32 = 121;
 const CMD_PROPERTIES: u32 = 122;
 const CMD_RESTORE: u32 = 123;
 const CMD_EMPTY_RECYCLE: u32 = 124;
+const CMD_OPEN_TERMINAL: u32 = 125;
+const CMD_PIN_TOGGLE: u32 = 126;
+const CMD_SIDEBAR_MOVE_UP: u32 = 127;
+const CMD_SIDEBAR_MOVE_DOWN: u32 = 128;
 const CMD_THEME_BASE: u32 = 200;
 
 #[link(name = "user32")]
@@ -66,6 +70,9 @@ pub struct MenuContext<'a> {
     pub single_is_link: bool,
     pub has_clipboard_files: bool,
     pub show_sidebar: bool,
+    pub can_open_terminal: bool,
+    pub can_pin: bool,
+    pub target_is_pinned: bool,
     pub active_theme: &'a str,
 }
 
@@ -73,6 +80,8 @@ pub enum FastMenuAction {
     None,
     Open,
     OpenInNewTab,
+    OpenTerminal,
+    TogglePinQuickAccess,
     OpenFileLocation,
     Properties,
     ExtractZip,
@@ -180,6 +189,17 @@ pub fn show_fast_menu(
                 if ctx.single_is_dir || ctx.single_is_zip {
                     add_item(hmenu, CMD_OPEN_NEW_TAB, "Open in New Tab", true);
                 }
+                if ctx.can_open_terminal {
+                    add_item(hmenu, CMD_OPEN_TERMINAL, "Open in Terminal", true);
+                }
+                if ctx.can_pin {
+                    let pin_label = if ctx.target_is_pinned {
+                        "Unpin from Quick Access"
+                    } else {
+                        "Pin to Quick Access"
+                    };
+                    add_item(hmenu, CMD_PIN_TOGGLE, pin_label, true);
+                }
                 if ctx.single_is_zip {
                     add_item(hmenu, CMD_EXTRACT_ZIP, "Extract Archive Here...", true);
                 }
@@ -204,6 +224,17 @@ pub fn show_fast_menu(
         } else {
             add_item(hmenu, CMD_PASTE, "Paste\tCtrl+V", ctx.has_clipboard_files);
             add_item(hmenu, CMD_NEW_FOLDER, "New Folder\tCtrl+Shift+N", true);
+            if ctx.can_open_terminal {
+                add_item(hmenu, CMD_OPEN_TERMINAL, "Open in Terminal\tAlt+T", true);
+            }
+            if ctx.can_pin {
+                let pin_label = if ctx.target_is_pinned {
+                    "Unpin Folder from Quick Access"
+                } else {
+                    "Pin Folder to Quick Access"
+                };
+                add_item(hmenu, CMD_PIN_TOGGLE, pin_label, true);
+            }
             add_item(hmenu, CMD_REFRESH, "Refresh\tF5", true);
             add_sep(hmenu);
             add_item(
@@ -247,6 +278,8 @@ pub fn show_fast_menu(
         match cmd {
             CMD_OPEN => FastMenuAction::Open,
             CMD_OPEN_NEW_TAB => FastMenuAction::OpenInNewTab,
+            CMD_OPEN_TERMINAL => FastMenuAction::OpenTerminal,
+            CMD_PIN_TOGGLE => FastMenuAction::TogglePinQuickAccess,
             CMD_OPEN_FILE_LOCATION => FastMenuAction::OpenFileLocation,
             CMD_PROPERTIES => FastMenuAction::Properties,
             CMD_EXTRACT_ZIP => FastMenuAction::ExtractZip,
@@ -301,6 +334,208 @@ unsafe fn append_theme_submenu(parent: *mut c_void, active_theme: &str) {
 
     let title = wide("Theme\tCtrl+Shift+T");
     AppendMenuW(parent, MF_POPUP, sub as usize, title.as_ptr());
+}
+
+pub struct SidebarMenuContext {
+    pub is_recycle: bool,
+    pub is_pinned: bool,
+    pub can_move_up: bool,
+    pub can_move_down: bool,
+}
+
+pub enum SidebarMenuAction {
+    None,
+    OpenInNewTab,
+    OpenTerminal,
+    MoveUp,
+    MoveDown,
+    Unpin,
+}
+
+pub fn show_sidebar_menu(
+    hwnd: HWND,
+    screen_x: i32,
+    screen_y: i32,
+    ctx: &SidebarMenuContext,
+) -> SidebarMenuAction {
+    unsafe {
+        let hmenu = CreatePopupMenu();
+        if hmenu.is_null() {
+            return SidebarMenuAction::None;
+        }
+
+        add_item(hmenu, CMD_OPEN_NEW_TAB, "Open in New Tab", true);
+        if !ctx.is_recycle {
+            add_item(hmenu, CMD_OPEN_TERMINAL, "Open in Terminal", true);
+        }
+        if ctx.is_pinned {
+            add_sep(hmenu);
+            add_item(hmenu, CMD_SIDEBAR_MOVE_UP, "Move Up", ctx.can_move_up);
+            add_item(hmenu, CMD_SIDEBAR_MOVE_DOWN, "Move Down", ctx.can_move_down);
+            add_sep(hmenu);
+            add_item(hmenu, CMD_PIN_TOGGLE, "Unpin from Quick Access", true);
+        }
+
+        let cmd = TrackPopupMenuEx(
+            hmenu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTALIGN,
+            screen_x,
+            screen_y,
+            hwnd.0,
+            std::ptr::null(),
+        );
+        DestroyMenu(hmenu);
+
+        match cmd {
+            CMD_OPEN_NEW_TAB => SidebarMenuAction::OpenInNewTab,
+            CMD_OPEN_TERMINAL => SidebarMenuAction::OpenTerminal,
+            CMD_SIDEBAR_MOVE_UP => SidebarMenuAction::MoveUp,
+            CMD_SIDEBAR_MOVE_DOWN => SidebarMenuAction::MoveDown,
+            CMD_PIN_TOGGLE => SidebarMenuAction::Unpin,
+            _ => SidebarMenuAction::None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TerminalLaunch {
+    exe: std::path::PathBuf,
+    args: Vec<String>,
+    needs_new_console: bool,
+}
+
+fn find_on_path(exe_name: &str) -> Option<std::path::PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let cand = dir.join(exe_name);
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+fn clean_terminal_dir(dir: &std::path::Path) -> String {
+    let mut s = dir.to_string_lossy().replace('/', "\\");
+    while s.len() > 3 && s.ends_with('\\') {
+        s.pop();
+    }
+    s
+}
+
+fn resolve_terminal_launch_with(
+    dir: &std::path::Path,
+    wt_exe: Option<std::path::PathBuf>,
+    pwsh_exe: Option<std::path::PathBuf>,
+) -> TerminalLaunch {
+    let dir_str = clean_terminal_dir(dir);
+    if let Some(wt) = wt_exe {
+        return TerminalLaunch {
+            exe: wt,
+            args: vec!["-d".to_string(), dir_str],
+            needs_new_console: false,
+        };
+    }
+    if let Some(pwsh) = pwsh_exe {
+        return TerminalLaunch {
+            exe: pwsh,
+            args: vec!["-NoExit".to_string(), "-WorkingDirectory".to_string(), dir_str],
+            needs_new_console: true,
+        };
+    }
+    let escaped = dir_str.replace('\'', "''");
+    TerminalLaunch {
+        exe: std::path::PathBuf::from("powershell.exe"),
+        args: vec![
+            "-NoExit".to_string(),
+            "-Command".to_string(),
+            format!("Set-Location -LiteralPath '{escaped}'"),
+        ],
+        needs_new_console: true,
+    }
+}
+
+fn detect_wt_exe() -> Option<std::path::PathBuf> {
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        let cand = std::path::PathBuf::from(local)
+            .join("Microsoft")
+            .join("WindowsApps")
+            .join("wt.exe");
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    find_on_path("wt.exe")
+}
+
+fn detect_pwsh_exe() -> Option<std::path::PathBuf> {
+    if let Some(p) = find_on_path("pwsh.exe") {
+        return Some(p);
+    }
+    if let Ok(pf) = std::env::var("ProgramFiles") {
+        let cand = std::path::PathBuf::from(pf)
+            .join("PowerShell")
+            .join("7")
+            .join("pwsh.exe");
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+pub fn open_in_terminal(dir: &std::path::Path) -> Result<(), String> {
+    let launch = resolve_terminal_launch_with(dir, detect_wt_exe(), detect_pwsh_exe());
+    let mut cmd = std::process::Command::new(&launch.exe);
+    cmd.args(&launch.args);
+    if dir.is_dir() {
+        cmd.current_dir(dir);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+        if launch.needs_new_console {
+            cmd.creation_flags(CREATE_NEW_CONSOLE);
+        }
+    }
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Failed to open terminal ({}): {e}", launch.exe.display()))
+}
+
+#[cfg(test)]
+mod terminal_tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn test_terminal_launch_fallback_order() {
+        let dir = Path::new(r"C:\Users\mahan\fastfm\");
+        let wt = resolve_terminal_launch_with(
+            dir,
+            Some(PathBuf::from(r"C:\Apps\wt.exe")),
+            Some(PathBuf::from(r"C:\Apps\pwsh.exe")),
+        );
+        assert_eq!(wt.args, vec!["-d", r"C:\Users\mahan\fastfm"]);
+        assert!(!wt.needs_new_console);
+
+        let pwsh = resolve_terminal_launch_with(
+            dir,
+            None,
+            Some(PathBuf::from(r"C:\Apps\pwsh.exe")),
+        );
+        assert_eq!(pwsh.args, vec!["-NoExit", "-WorkingDirectory", r"C:\Users\mahan\fastfm"]);
+        assert!(pwsh.needs_new_console);
+
+        let ps = resolve_terminal_launch_with(Path::new(r"D:\O'Reilly\Books"), None, None);
+        assert_eq!(ps.exe, PathBuf::from("powershell.exe"));
+        assert_eq!(
+            ps.args,
+            vec!["-NoExit", "-Command", "Set-Location -LiteralPath 'D:\\O''Reilly\\Books'"]
+        );
+        assert!(ps.needs_new_console);
+    }
 }
 
 

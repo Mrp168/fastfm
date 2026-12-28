@@ -59,6 +59,7 @@ pub struct AppConfig {
     pub enable_usn_sync: bool,
     pub enable_mft_sizes: bool,
     pub copy_threads: usize, // 0 = Auto (adaptive 2T/4T/8T/16T)
+    pub pinned_folders: Vec<String>,
 }
 
 impl AppConfig {
@@ -323,6 +324,7 @@ impl AppConfig {
             enable_usn_sync: true,
             enable_mft_sizes: true,
             copy_threads: 0,
+            pinned_folders: Vec::new(),
         }
     }
 
@@ -391,7 +393,66 @@ impl AppConfig {
                 _ => {}
             }
         }
+        cfg.pinned_folders = parse_toml_string_array(&content, "pinned_folders");
         cfg
+    }
+
+    pub fn norm_pin_key(s: &str) -> String {
+        let mut out = s.trim().replace('/', "\\").to_ascii_lowercase();
+        while out.len() > 3 && out.ends_with('\\') {
+            out.pop();
+        }
+        out
+    }
+
+    fn clean_pin_display(path: &std::path::Path) -> String {
+        let mut s = path.to_string_lossy().trim().replace('/', "\\");
+        while s.len() > 3 && s.ends_with('\\') {
+            s.pop();
+        }
+        s
+    }
+
+    pub fn is_pinned(&self, path: &std::path::Path) -> bool {
+        let key = Self::norm_pin_key(&path.to_string_lossy());
+        self.pinned_folders.iter().any(|p| Self::norm_pin_key(p) == key)
+    }
+
+    /// Toggles `path` in `pinned_folders`. Returns `true` if now pinned, `false` if removed.
+    pub fn toggle_pin(&mut self, path: &std::path::Path) -> bool {
+        let key = Self::norm_pin_key(&path.to_string_lossy());
+        if let Some(pos) = self.pinned_folders.iter().position(|p| Self::norm_pin_key(p) == key) {
+            self.pinned_folders.remove(pos);
+            false
+        } else {
+            let clean = Self::clean_pin_display(path);
+            if clean.is_empty() {
+                return false;
+            }
+            self.pinned_folders.push(clean);
+            true
+        }
+    }
+
+    pub fn pin_move_bounds(&self, path: &std::path::Path) -> (bool, bool) {
+        let key = Self::norm_pin_key(&path.to_string_lossy());
+        match self.pinned_folders.iter().position(|p| Self::norm_pin_key(p) == key) {
+            Some(pos) => (pos > 0, pos + 1 < self.pinned_folders.len()),
+            None => (false, false),
+        }
+    }
+
+    pub fn move_pin(&mut self, path: &std::path::Path, delta: isize) -> bool {
+        let key = Self::norm_pin_key(&path.to_string_lossy());
+        let Some(pos) = self.pinned_folders.iter().position(|p| Self::norm_pin_key(p) == key) else {
+            return false;
+        };
+        let next = pos as isize + delta;
+        if next < 0 || (next as usize) >= self.pinned_folders.len() {
+            return false;
+        }
+        self.pinned_folders.swap(pos, next as usize);
+        true
     }
 
     pub fn apply_preset(&mut self, name: &str) {
@@ -414,6 +475,7 @@ impl AppConfig {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("Cannot create config dir: {e}"))?;
         }
+        let pins_toml = format_toml_string_array("pinned_folders", &self.pinned_folders);
         let body = format!(
             "# fastfm configuration\n\
              # Presets: graphite, paper, obsidian, windy, nord, monochrome, gruvbox, tokyo\n\
@@ -432,6 +494,8 @@ impl AppConfig {
              confirm_delete = {}\n\
              restore_session = {}\n\
              startup_dir = \"{}\"\n\n\
+             # Quick Access\n\
+             {}\n\
              # Performance\n\
              enable_usn_sync = {}\n\
              enable_mft_sizes = {}\n\
@@ -456,6 +520,7 @@ impl AppConfig {
             self.confirm_delete,
             self.restore_session,
             self.startup_dir.replace('"', ""),
+            pins_toml,
             self.enable_usn_sync,
             self.enable_mft_sizes,
             self.copy_threads,
@@ -487,6 +552,116 @@ fn parse_hex_color(s: &str) -> Option<u32> {
     Some(rgb(r, g, b))
 }
 
+fn format_toml_string_array(key: &str, items: &[String]) -> String {
+    if items.is_empty() {
+        return format!("{key} = []\n");
+    }
+    let mut out = format!("{key} = [\n");
+    for item in items {
+        let escaped = item.replace('\\', "\\\\").replace('"', "\\\"");
+        out.push_str("  \"");
+        out.push_str(&escaped);
+        out.push_str("\",\n");
+    }
+    out.push_str("]\n");
+    out
+}
+
+fn parse_toml_string_array(content: &str, key: &str) -> Vec<String> {
+    let mut start_offset: Option<usize> = None;
+    let mut byte_pos = 0usize;
+    for raw_line in content.split_inclusive('\n') {
+        let line = raw_line.trim_start();
+        if !line.starts_with('#') {
+            if let Some(rest) = line.strip_prefix(key) {
+                let rest_trimmed = rest.trim_start();
+                if let Some(after_eq) = rest_trimmed.strip_prefix('=') {
+                    if let Some(rel_b) = after_eq.find('[') {
+                        let line_lead = raw_line.len() - line.len();
+                        let after_eq_off =
+                            raw_line.len() - after_eq.len();
+                        let _ = line_lead;
+                        start_offset = Some(byte_pos + after_eq_off + rel_b + 1);
+                        break;
+                    }
+                }
+            }
+        }
+        byte_pos += raw_line.len();
+    }
+
+    let Some(offset) = start_offset else {
+        return Vec::new();
+    };
+    let tail = &content[offset..];
+    let mut chars = tail.chars().peekable();
+    let mut result = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+
+    while let Some(c) = chars.next() {
+        match c {
+            ']' => break,
+            '#' => {
+                for cc in chars.by_ref() {
+                    if cc == '\n' {
+                        break;
+                    }
+                }
+            }
+            '"' => {
+                let mut s = String::new();
+                while let Some(cc) = chars.next() {
+                    if cc == '\\' {
+                        if let Some(esc) = chars.next() {
+                            match esc {
+                                '\\' => s.push('\\'),
+                                '"' => s.push('"'),
+                                'n' => s.push('\n'),
+                                't' => s.push('\t'),
+                                other => {
+                                    s.push('\\');
+                                    s.push(other);
+                                }
+                            }
+                        }
+                    } else if cc == '"' {
+                        break;
+                    } else {
+                        s.push(cc);
+                    }
+                }
+                let trimmed = s.trim();
+                if !trimmed.is_empty() {
+                    let norm = AppConfig::norm_pin_key(trimmed);
+                    if !seen.contains(&norm) {
+                        seen.push(norm);
+                        result.push(trimmed.to_string());
+                    }
+                }
+            }
+            '\'' => {
+                let mut s = String::new();
+                for cc in chars.by_ref() {
+                    if cc == '\'' {
+                        break;
+                    }
+                    s.push(cc);
+                }
+                let trimmed = s.trim();
+                if !trimmed.is_empty() {
+                    let norm = AppConfig::norm_pin_key(trimmed);
+                    if !seen.contains(&norm) {
+                        seen.push(norm);
+                        result.push(trimmed.to_string());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    result
+}
+
 #[cfg(test)]
 mod portable_tests {
     use super::*;
@@ -508,6 +683,29 @@ mod portable_tests {
 
         let _ = fs::remove_file(&marker);
         let _ = fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn test_pinned_folders_toml_roundtrip() {
+        let mut cfg = AppConfig::from_preset("nord");
+        assert!(cfg.toggle_pin(std::path::Path::new(r"C:\Users\mahan\fastfm\")));
+        assert!(cfg.toggle_pin(std::path::Path::new(r"D:\Projects\C# Apps")));
+        assert!(cfg.is_pinned(std::path::Path::new(r"c:\users\mahan\fastfm")));
+
+        let serialized = format_toml_string_array("pinned_folders", &cfg.pinned_folders);
+        let parsed = parse_toml_string_array(&serialized, "pinned_folders");
+        assert_eq!(
+            parsed,
+            vec![
+                r"C:\Users\mahan\fastfm".to_string(),
+                r"D:\Projects\C# Apps".to_string()
+            ]
+        );
+
+        assert!(cfg.move_pin(std::path::Path::new(r"D:\Projects\C# Apps"), -1));
+        assert_eq!(cfg.pinned_folders[0], r"D:\Projects\C# Apps");
+        assert!(!cfg.toggle_pin(std::path::Path::new(r"C:\Users\mahan\fastfm")));
+        assert_eq!(cfg.pinned_folders.len(), 1);
     }
 }
 

@@ -48,6 +48,7 @@ const WM_XBUTTONDOWN: u32 = 0x020B;
 const WM_DRAWITEM: u32 = 0x002B;
 const WM_MEASUREITEM: u32 = 0x002C;
 const WM_INITMENUPOPUP: u32 = 0x0117;
+const WM_SYSCHAR: u32 = 0x0106;
 const WM_MENUCHAR: u32 = 0x0120;
 const CF_UNICODETEXT: u32 = 13;
 const OP_TIMER_ID: usize = 1;
@@ -2946,6 +2947,49 @@ impl AppState {
         }
     }
 
+    fn reload_sidebar(&mut self) {
+        self.sidebar = SidebarData::load_with_pins(&self.config.pinned_folders);
+    }
+
+    fn is_builtin_quick_path(&self, path: &Path) -> bool {
+        let pn = crate::sidebar::norm_path(path);
+        self.sidebar
+            .quick
+            .iter()
+            .any(|q| !q.is_pinned && q.path_norm == pn)
+    }
+
+    fn toggle_pin_folder(&mut self, path: &Path) {
+        if crate::recycle::is_recycle_bin_path(path) || self.is_builtin_quick_path(path) {
+            return;
+        }
+        let _pinned = self.config.toggle_pin(path);
+        if let Err(e) = self.config.save() {
+            eprintln!("fastfm config save error: {e}");
+        }
+        self.reload_sidebar();
+        self.invalidate();
+    }
+
+    fn move_pinned_folder(&mut self, path: &Path, delta: isize) {
+        if self.config.move_pin(path, delta) {
+            if let Err(e) = self.config.save() {
+                eprintln!("fastfm config save error: {e}");
+            }
+            self.reload_sidebar();
+            self.invalidate();
+        }
+    }
+
+    fn open_terminal_at(&mut self, path: &Path) {
+        if crate::recycle::is_recycle_bin_path(path) {
+            return;
+        }
+        if let Err(e) = crate::menu::open_in_terminal(path) {
+            eprintln!("fastfm terminal launch error: {e}");
+        }
+    }
+
     fn toggle_split(&mut self) {
         if let Some(removed) = self.right_tab.take() {
             self.dir_sizes.cancel_tab(removed.id);
@@ -4005,7 +4049,7 @@ impl AppState {
                     let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
                 }
             }
-            self.sidebar = SidebarData::load();
+            self.reload_sidebar();
             self.refresh(false);
             self.refresh_inactive_pane();
         }
@@ -5531,6 +5575,11 @@ impl AppState {
                             y2,
                             DT_BASE | DT_CENTER,
                         );
+                        let label_right = if item.is_pinned {
+                            sb_x2 - s_px(24.0, scale)
+                        } else {
+                            sb_x2 - s_px(6.0, scale)
+                        };
                         SelectObject(dc, gdi.font_status);
                         SetTextColor(
                             dc,
@@ -5545,10 +5594,31 @@ impl AppState {
                             &item.label_utf16,
                             s_px(36.0, scale),
                             y1,
-                            sb_x2 - s_px(6.0, scale),
+                            label_right,
                             y2,
                             DT_BASE | DT_LEFT,
                         );
+                        if item.is_pinned {
+                            SelectObject(dc, gdi.font_icon);
+                            SetTextColor(
+                                dc,
+                                if active || hovered {
+                                    gdi.colors.accent
+                                } else {
+                                    gdi.colors.muted
+                                },
+                            );
+                            let pin_glyph = [0xE718u16];
+                            draw_text(
+                                dc,
+                                &pin_glyph,
+                                sb_x2 - s_px(22.0, scale),
+                                y1,
+                                sb_x2 - s_px(6.0, scale),
+                                y2,
+                                DT_BASE | DT_CENTER,
+                            );
+                        }
                         cy += SIDEBAR_QUICK_H;
                     }
                     cy += 10.0;
@@ -6983,7 +7053,7 @@ pub fn run(initial_dir: &str) -> Result<()> {
         let dpi = GetDpiForWindow(hwnd).max(96) as f32;
 
         let gdi = GdiRenderer::new(dpi, &config);
-        let sidebar = SidebarData::load();
+        let sidebar = SidebarData::load_with_pins(&config.pinned_folders);
         let init_ms = startup_t0.elapsed().as_secs_f64() * 1000.0;
 
         worker.set_hwnd(hwnd);
@@ -7815,7 +7885,24 @@ unsafe fn open_context_menu_safe(
     client_y: i32,
     on_background: bool,
 ) {
-    let (dir, names, shift, ctrl, screen_pt, in_zip, in_recycle, recycle_has_items, sel_count, single_is_dir, single_is_zip, show_sb, active_theme) = {
+    let (
+        dir,
+        names,
+        shift,
+        ctrl,
+        screen_pt,
+        in_zip,
+        in_recycle,
+        recycle_has_items,
+        sel_count,
+        single_is_dir,
+        single_is_zip,
+        show_sb,
+        active_theme,
+        folder_target,
+        can_pin,
+        target_is_pinned,
+    ) = {
         let state = &mut *ptr;
         let t = state.tab();
         let dir = t.dir.clone();
@@ -7834,6 +7921,26 @@ unsafe fn open_context_menu_safe(
                 }
             }
         }
+        let folder_target = if !t.is_zip && !t.is_recycle {
+            if on_background {
+                Some(dir.clone())
+            } else if names.len() == 1 && single_is_dir {
+                Some(dir.join(&names[0]))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let target_is_pinned = folder_target
+            .as_ref()
+            .map(|p| state.config.is_pinned(p))
+            .unwrap_or(false);
+        let can_pin = folder_target
+            .as_ref()
+            .map(|p| !state.is_builtin_quick_path(p))
+            .unwrap_or(false);
+
         let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
         let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
         let mut pt = POINT {
@@ -7855,6 +7962,9 @@ unsafe fn open_context_menu_safe(
             single_is_zip,
             state.show_sidebar,
             state.config.theme_name.clone(),
+            folder_target,
+            can_pin,
+            target_is_pinned,
         )
     };
 
@@ -7878,6 +7988,9 @@ unsafe fn open_context_menu_safe(
                         .unwrap_or(false)),
             has_clipboard_files: clipboard_has_files(),
             show_sidebar: show_sb,
+            can_open_terminal: folder_target.is_some(),
+            can_pin,
+            target_is_pinned,
             active_theme: &active_theme,
         };
         let action = show_fast_menu(hwnd, screen_pt.x, screen_pt.y, &ctx);
@@ -7901,6 +8014,16 @@ unsafe fn open_context_menu_safe(
                     state.open_new_tab(next);
                 }
             }
+            FastMenuAction::OpenTerminal => {
+                if let Some(ref target) = folder_target {
+                    state.open_terminal_at(target);
+                }
+            }
+            FastMenuAction::TogglePinQuickAccess => {
+                if let Some(ref target) = folder_target {
+                    state.toggle_pin_folder(target);
+                }
+            }
             FastMenuAction::ExtractZip => state.do_extract_zip(),
             FastMenuAction::CompressZip => state.do_compress_zip(false),
             FastMenuAction::CompressZipStore => state.do_compress_zip(true),
@@ -7919,7 +8042,7 @@ unsafe fn open_context_menu_safe(
             FastMenuAction::Refresh => {
                 let cur_dir = state.tab().dir.clone();
                 state.dir_sizes.invalidate_scope(&cur_dir);
-                state.sidebar = SidebarData::load();
+                state.reload_sidebar();
                 state.refresh(true);
             }
             FastMenuAction::ToggleSidebar => {
@@ -7940,6 +8063,59 @@ unsafe fn open_context_menu_safe(
         state.last_ram_mb = working_set_mb();
         println!("[menu]  Windows shell    | RAM: {:>4.1} MB", state.last_ram_mb);
         state.apply_ctx_action(action);
+    }
+}
+
+unsafe fn open_sidebar_context_menu_safe(
+    hwnd: HWND,
+    ptr: *mut AppState,
+    client_x: i32,
+    client_y: i32,
+    target: SidebarTarget,
+) {
+    let (screen_pt, path, is_recycle, is_pinned, can_move_up, can_move_down) = {
+        let state = &*ptr;
+        let Some(path) = state.sidebar_path(target) else {
+            return;
+        };
+        let is_recycle = crate::recycle::is_recycle_bin_path(&path);
+        let is_pinned = match target {
+            SidebarTarget::Quick(i) => state
+                .sidebar
+                .quick
+                .get(i)
+                .map(|q| q.is_pinned)
+                .unwrap_or(false),
+            SidebarTarget::Drive(_) => false,
+        };
+        let (can_move_up, can_move_down) = if is_pinned {
+            state.config.pin_move_bounds(&path)
+        } else {
+            (false, false)
+        };
+        let mut pt = POINT {
+            x: client_x,
+            y: client_y,
+        };
+        ClientToScreen(hwnd.0, &mut pt);
+        (pt, path, is_recycle, is_pinned, can_move_up, can_move_down)
+    };
+
+    let ctx = crate::menu::SidebarMenuContext {
+        is_recycle,
+        is_pinned,
+        can_move_up,
+        can_move_down,
+    };
+    let action = crate::menu::show_sidebar_menu(hwnd, screen_pt.x, screen_pt.y, &ctx);
+    let state = &mut *ptr;
+    match action {
+        crate::menu::SidebarMenuAction::None => {}
+        crate::menu::SidebarMenuAction::OpenInNewTab => state.open_new_tab(path),
+        crate::menu::SidebarMenuAction::OpenTerminal => state.open_terminal_at(&path),
+        crate::menu::SidebarMenuAction::MoveUp => state.move_pinned_folder(&path, -1),
+        crate::menu::SidebarMenuAction::MoveDown => state.move_pinned_folder(&path, 1),
+        crate::menu::SidebarMenuAction::Unpin => state.toggle_pin_folder(&path),
     }
 }
 
@@ -7966,22 +8142,37 @@ unsafe extern "system" fn wndproc(
     if msg == WM_RBUTTONUP {
         let cx = (lparam.0 & 0xFFFF) as i16 as i32;
         let cy = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+        enum RClickHit {
+            Sidebar(SidebarTarget),
+            List(bool),
+        }
         let hit = {
             let state = &*ptr;
             let scale = state.dpi / 96.0;
             let x_dip = cx as f32 / scale;
             let y_dip = cy as f32 / scale;
-            let list_top = state.list_top();
-            let list_bot = state.list_bottom();
-            if state.pane_at_x(x_dip).is_some() && y_dip >= list_top && y_dip < list_bot {
-                let row = ((y_dip - list_top + state.tab().scroll_px) / live_row_h()).floor() as usize;
-                Some(row >= state.tab().listing.view.len())
+            if let Some(target) = state.sidebar_hit_test(x_dip, y_dip) {
+                Some(RClickHit::Sidebar(target))
             } else {
-                None
+                let list_top = state.list_top();
+                let list_bot = state.list_bottom();
+                if state.pane_at_x(x_dip).is_some() && y_dip >= list_top && y_dip < list_bot {
+                    let row =
+                        ((y_dip - list_top + state.tab().scroll_px) / live_row_h()).floor() as usize;
+                    Some(RClickHit::List(row >= state.tab().listing.view.len()))
+                } else {
+                    None
+                }
             }
         };
-        if let Some(on_background) = hit {
-            open_context_menu_safe(hwnd, ptr, cx, cy, on_background);
+        match hit {
+            Some(RClickHit::Sidebar(target)) => {
+                open_sidebar_context_menu_safe(hwnd, ptr, cx, cy, target);
+            }
+            Some(RClickHit::List(on_background)) => {
+                open_context_menu_safe(hwnd, ptr, cx, cy, on_background);
+            }
+            None => {}
         }
         return LRESULT(0);
     }
@@ -8917,6 +9108,24 @@ unsafe extern "system" fn wndproc(
                 state.invalidate();
                 return LRESULT(0);
             }
+            if vk == b'T' as u16 && state.focus == FocusMode::List {
+                if (lparam.0 & (1 << 30)) == 0 {
+                    let t = state.tab();
+                    if !t.is_zip && !t.is_recycle {
+                        let target = t.dir.clone();
+                        state.open_terminal_at(&target);
+                    }
+                }
+                return LRESULT(0);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+
+        WM_SYSCHAR => {
+            let ch = wparam.0 as u32;
+            if matches!(ch, 0x70 | 0x50 | 0x74 | 0x54) {
+                return LRESULT(0);
+            }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
 
@@ -9210,7 +9419,7 @@ unsafe extern "system" fn wndproc(
                 }
                 state.reload_config_file();
                 state.status_flash = None;
-                state.sidebar = SidebarData::load();
+                state.reload_sidebar();
                 state.refresh(true);
                 return LRESULT(0);
             }
