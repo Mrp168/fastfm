@@ -135,7 +135,7 @@ code. The others lead on archive formats (Flux, RustCommander), ecosystem
 numbers yourself with `--diag` and `--bench`.
 ## Features
 
-- Tabs with session restore, split view
+- Tabs with session restore, split view, tab right-click menu (Duplicate / Reopen Closed / Close / Close Others / Close to the Right) *(next release)*
 - Breadcrumb navigation, draggable columns, per-folder sort, filter and search
 - Live directory sync via USN journal
 - Instant folder sizes via MFT index (lazy per drive, scoped cache)
