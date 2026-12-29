@@ -30,7 +30,7 @@ was not faster than the manual loop.
 
 | Module | Lines | What it does |
 | --- | ---: | --- |
-| `ui.rs` | 9,072 | Window, painting (GDI), input, tabs, split view |
+| `ui.rs` | 9,072 | Window, painting (GDI), input, tabs (incl. right-click tab menu), split view |
 | `search.rs` | 2,840 | Search and indexing UI |
 | `archive.rs` | 2,371 | Archives as folders |
 | `dirsize.rs` | 1,688 | MFT folder-size index |
