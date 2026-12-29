@@ -17,6 +17,7 @@ All notable changes to fastfm are documented here. The format follows
 
 ### Fixed
 - Default-file-manager registration now sets the default open verb on Directory/Drive/CLSID shell keys so Windows actually routes folders to fastfm
+- Windows PE version info now syncs from the crate version; --diagnostics crash log is flushed
 
 ## [0.1.1] - 2026-12-29
 
