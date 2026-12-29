@@ -9,6 +9,7 @@ All notable changes to fastfm are documented here. The format follows
 ### Added
 - Pinned Quick Access folders (persisted, reorderable)
 - Open in Terminal (`Alt+T`) — open a terminal in the current folder
+- Recycle Bin Original Location column (sortable and resizable), live multi-drive watcher, and scrollable sidebar
 
 ### Changed
 - MSI installer: desktop shortcut, same-version reinstall support, and auto-launch after installation
