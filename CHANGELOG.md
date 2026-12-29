@@ -12,6 +12,10 @@ All notable changes to fastfm are documented here. The format follows
 
 ### Changed
 - MSI installer: desktop shortcut, same-version reinstall support, and auto-launch after installation
+- Faster large-folder scan (128KB chunk-reserved storage) and sorted-listing fast-path
+
+### Fixed
+- Default-file-manager registration now sets the default open verb on Directory/Drive/CLSID shell keys so Windows actually routes folders to fastfm
 
 ## [0.1.1] - 2026-12-29
 
