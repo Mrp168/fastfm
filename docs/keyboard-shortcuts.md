@@ -4,7 +4,7 @@
 | --- | --- |
 | `Ctrl+K` | Search |
 | `Alt+P` | Quick Preview |
-| `Alt+T` | Open in Terminal (current folder) |
+| `Alt+T` | Open in Terminal (current folder, next release) |
 | `F3` or `Ctrl+\` | Split view |
 | `Tab` | Switch pane (split view) |
 | `F7` | Copy to other pane |
@@ -14,7 +14,7 @@
 | `Ctrl+Z` | Undo (including batch rename) |
 | `F2` | Rename |
 | `F5` | Refresh / re-index |
-| `Delete` | Delete |
+| `Delete` | Delete (to Recycle Bin) |
 | `Backspace` | Up one folder |
 | `Enter` | Open |
 | `Ctrl+Enter` | Open in new tab (search results) |
