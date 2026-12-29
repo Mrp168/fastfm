@@ -62,6 +62,16 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 const TME_LEAVE: u32 = 0x0000_0002;
 const SEARCH_IDLE_MS: u32 = 300_000; // 5 minutes idle -> evict MFT index back to ~20 MB
 const WM_SETCURSOR: u32 = 0x0020;
+const WM_GETMINMAXINFO: u32 = 0x0024;
+
+#[repr(C)]
+struct MinMaxInfo {
+    pt_reserved: POINT,
+    pt_max_size: POINT,
+    pt_max_position: POINT,
+    pt_min_track_size: POINT,
+    pt_max_track_size: POINT,
+}
 const WM_COPYDATA: u32 = 0x004A;
 
 const TRANSPARENT: i32 = 1;
@@ -2332,7 +2342,7 @@ impl AppState {
             let max_x = start_x.max(cur_x);
             let touches_rows = min_x <= table_right + 2.0 && max_x >= p_left + 4.0;
             let vy0 = start_y - list_top + start_scroll;
-            let vy1 = cur_y.clamp(list_top, list_bot) - list_top + cur_scroll;
+            let vy1 = cur_y.clamp(list_top, list_bot.max(list_top)) - list_top + cur_scroll;
             let min_vy = vy0.min(vy1);
             let max_vy = vy0.max(vy1);
             let t = self.tab_mut();
@@ -2997,7 +3007,7 @@ impl AppState {
         let list_top = self.list_top();
         let list_h = self.list_height();
         let total_h = t.listing.view.len() as f32 * live_row_h();
-        let thumb_h = ((list_h / total_h) * list_h).clamp(26.0, list_h);
+        let thumb_h = ((list_h / total_h) * list_h).clamp(26.0f32.min(list_h.max(1.0)), list_h.max(1.0));
         let ratio = t.scroll_px / max_s;
         let thumb_y = list_top + ratio * (list_h - thumb_h);
         Some((thumb_y, thumb_h))
@@ -3033,7 +3043,7 @@ impl AppState {
         }
         let vp_h = self.sidebar_viewport_height();
         let content_h = self.sidebar_content_height();
-        let thumb_h = ((vp_h / content_h) * vp_h).clamp(24.0, vp_h);
+        let thumb_h = ((vp_h / content_h) * vp_h).clamp(24.0f32.min(vp_h.max(1.0)), vp_h.max(1.0));
         let thumb_y = self.body_top() + (self.sidebar_scroll_px / max_s) * (vp_h - thumb_h);
         Some((thumb_y, thumb_h))
     }
@@ -5655,7 +5665,7 @@ impl AppState {
                 let sb_vp_h = (list_bot - body_top).max(1.0);
                 let sb_max_s = (sb_content_h - sb_vp_h).max(0.0);
                 let sb_thumb = if sb_max_s > 0.0 {
-                    let thumb_h = ((sb_vp_h / sb_content_h) * sb_vp_h).clamp(24.0, sb_vp_h);
+                    let thumb_h = ((sb_vp_h / sb_content_h) * sb_vp_h).clamp(24.0f32.min(sb_vp_h.max(1.0)), sb_vp_h.max(1.0));
                     let thumb_y =
                         body_top + (self.sidebar_scroll_px / sb_max_s) * (sb_vp_h - thumb_h);
                     Some((thumb_y, thumb_h))
@@ -6081,8 +6091,8 @@ impl AppState {
                     let max_x_dip = (mp_right - SCROLLBAR_W - 6.0).max(mp_left);
                     let x0 = mq.start_x.clamp(mp_left, max_x_dip);
                     let x1 = mq.cur_x.clamp(mp_left, max_x_dip);
-                    let y0 = (mq.start_y + (mq.start_scroll - cur_scroll)).clamp(list_top, list_bot);
-                    let y1 = mq.cur_y.clamp(list_top, list_bot);
+                    let y0 = (mq.start_y + (mq.start_scroll - cur_scroll)).clamp(list_top, list_bot.max(list_top));
+                    let y1 = mq.cur_y.clamp(list_top, list_bot.max(list_top));
                     let bx1 = s_px(x0.min(x1), scale);
                     let by1 = s_px(y0.min(y1), scale);
                     let bx2 = s_px(x0.max(x1), scale);
@@ -6923,7 +6933,7 @@ unsafe fn draw_file_pane(
     let total_h = total_rows as f32 * live_row_h();
     let max_s = (total_h - list_h).max(0.0);
     if max_s > 0.0 {
-        let thumb_h = ((list_h / total_h) * list_h).clamp(26.0, list_h);
+        let thumb_h = ((list_h / total_h) * list_h).clamp(26.0f32.min(list_h.max(1.0)), list_h.max(1.0));
         let thumb_y = list_top + (tab.scroll_px / max_s) * (list_h - thumb_h);
         fill_round_rect(
             dc,
@@ -8457,7 +8467,7 @@ unsafe extern "system" fn wndproc(
                     let row = state.tab().sel.cursor.unwrap_or(0);
                     let y_dip = (state.list_top() + (row as f32 * live_row_h()) - state.tab().scroll_px
                         + live_row_h() * 0.7)
-                        .clamp(state.list_top() + 8.0, state.list_bottom() - 8.0);
+                        .clamp(state.list_top() + 8.0, (state.list_bottom() - 8.0).max(state.list_top() + 8.0));
                     let on_bg = state.tab().listing.view.is_empty();
                     let (pl, _) = state.pane_bounds_dip(state.right_active && state.is_split());
                     Some((state.px(pl + 90.0), state.px(y_dip), on_bg))
@@ -8606,6 +8616,16 @@ unsafe extern "system" fn wndproc(
         WM_CANCELMODE | WM_KILLFOCUS => {
             state.cancel_active_drags();
             state.clear_hover_states();
+            LRESULT(0)
+        }
+
+        WM_GETMINMAXINFO => {
+            if lparam.0 != 0 {
+                let mmi = &mut *(lparam.0 as *mut MinMaxInfo);
+                let scale = (state.dpi / 96.0).max(1.0);
+                mmi.pt_min_track_size.x = (480.0 * scale).round() as i32;
+                mmi.pt_min_track_size.y = (300.0 * scale).round() as i32;
+            }
             LRESULT(0)
         }
 
