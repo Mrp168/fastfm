@@ -306,6 +306,22 @@ fn notify_shell_assoc_changed() {
     }
 }
 
+// Parent shell keys where HKLM ships (Default) = "none", which otherwise tells Windows
+// to skip our Directory/Drive/CLSID open commands and fall through to Folder (Explorer).
+const DEFAULT_FM_SHELL_ROOTS: [&str; 3] = [
+    r"Software\Classes\Directory\shell",
+    r"Software\Classes\Drive\shell",
+    r"Software\Classes\LibraryFolder\shell",
+];
+
+const DEFAULT_FM_CLSID_SHELL_ROOTS: [&str; 5] = [
+    r"Software\Classes\CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\shell",
+    r"Software\Classes\CLSID\{59031a47-3f72-44a7-89c5-5595fe6b30ee}\shell",
+    r"Software\Classes\CLSID\{f874310e-b6b7-47dc-bc84-b9e6b38f5903}\shell",
+    r"Software\Classes\CLSID\{679f85cb-0220-4080-b29b-5540cc05aab6}\shell",
+    r"Software\Classes\CLSID\{645FF040-5081-101B-9F08-00AA002F954E}\shell",
+];
+
 const DEFAULT_FM_CMD_KEYS: [&str; 11] = [
     r"Software\Classes\Directory\shell\open\command",
     r"Software\Classes\Directory\shell\explore\command",
@@ -318,6 +334,20 @@ const DEFAULT_FM_CMD_KEYS: [&str; 11] = [
     r"Software\Classes\LibraryFolder\shell\open\command",
     r"Software\Classes\LibraryFolder\shell\explore\command",
     r"Software\Classes\LibraryFolder\shell\opennewwindow\command",
+];
+
+const DEFAULT_FM_VERB_KEYS: [&str; 11] = [
+    r"Software\Classes\Directory\shell\open",
+    r"Software\Classes\Directory\shell\explore",
+    r"Software\Classes\Directory\shell\opennewwindow",
+    r"Software\Classes\Directory\shell\opennewtab",
+    r"Software\Classes\Drive\shell\open",
+    r"Software\Classes\Drive\shell\explore",
+    r"Software\Classes\Drive\shell\opennewwindow",
+    r"Software\Classes\Drive\shell\opennewtab",
+    r"Software\Classes\LibraryFolder\shell\open",
+    r"Software\Classes\LibraryFolder\shell\explore",
+    r"Software\Classes\LibraryFolder\shell\opennewwindow",
 ];
 
 // Older versions wrote Folder\shell\* overrides, which also hijacked virtual shell items
@@ -425,6 +455,11 @@ pub fn install_default_file_manager(exe_path: &Path) -> Result<(), String> {
     let open_cmd = format!("\"{exe}\" \"%1\"");
     let win_e_cmd = format!("\"{exe}\"");
 
+    for shell_root in DEFAULT_FM_SHELL_ROOTS.iter().chain(DEFAULT_FM_CLSID_SHELL_ROOTS.iter()) {
+        reg_set_sz(shell_root, None, "open")
+            .map_err(|e| format!("RegSetValue({shell_root}) failed: {e}"))?;
+    }
+
     for key in DEFAULT_FM_CMD_KEYS {
         reg_set_sz(key, None, &open_cmd)
             .map_err(|e| format!("RegSetValue({key}) failed: {e}"))?;
@@ -480,7 +515,13 @@ pub fn uninstall_default_file_manager() -> Result<(), String> {
     reg_delete_value(RUN_KEY, RUN_HOOK_VALUE)
         .map_err(|e| format!("RegDeleteValue(Run\\{RUN_HOOK_VALUE}) failed: {e}"))?;
     cleanup_legacy_folder_keys()?;
-    for key in DEFAULT_FM_CMD_KEYS {
+    for shell_root in DEFAULT_FM_SHELL_ROOTS {
+        if reg_get_sz(shell_root, None).as_deref() == Some("open") {
+            reg_delete_value(shell_root, "")
+                .map_err(|e| format!("RegDeleteValue({shell_root}\\(Default)) failed: {e}"))?;
+        }
+    }
+    for key in DEFAULT_FM_VERB_KEYS {
         let w = to_wide_null(key);
         let rc = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, w.as_ptr()) };
         if rc != 0 && rc != 2 {
