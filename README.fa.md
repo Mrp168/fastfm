@@ -127,7 +127,7 @@ fastfm در برابر Windows File Explorer و دیگر فایل منیجر‌�
 
 ## امکانات
 
-- تب‌ها همراه با restore سشن، نمای دوقسمتی (split view)
+- تب‌ها همراه با restore سشن، نمای دوقسمتی (split view)، منوی راست‌کلیک تب (Duplicate / Reopen Closed / Close / Close Others / Close to the Right) *(در نسخه بعدی)*
 - نوار breadcrumb، ستون‌های قابل تغییر اندازه (resizable)، مرتب‌سازی برای هر پوشه، فیلتر و جستجو
 - همگام‌سازی زنده دایرکتوری از طریق USN Journal
 - اندازه‌های فوری پوشه‌ها از طریق ایندکس MFT (تنبل برای هر درایو، کش با سقف مشخص (bounded cache))
