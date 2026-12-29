@@ -42,6 +42,8 @@ was not faster than the manual loop.
 Five dependencies total: `windows`, `crc32fast`, `flate2`, `rarchive`,
 `zune-inflate`. No networking code anywhere in `src/`.
 
+Beyond the core modules: `recycle.rs` implements the built-in Recycle Bin (browse, restore, empty, permanent delete), pinned Quick Access folders and Open Terminal (Alt+T, Windows Terminal / PowerShell / cmd in the current folder) sit in the sidebar/session layer, and `shell_int.rs` handles Explorer/default-file-manager registration, including setting the default open verb on Directory/Drive/CLSID shell keys. The scanner reserves storage in 128KB chunks, sorted listings take a fast-path, and archive browsing uses a 512KB name arena.
+
 ## Verify it yourself
 
 ```powershell
