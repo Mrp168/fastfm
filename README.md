@@ -7,13 +7,13 @@
 A native Windows file manager in Rust, drawn directly with Win32 + GDI.
 No UI framework. No Electron. No webview. A 3.2 MB exe that idles at 7–11 MB of RAM.
 
-[![Version](https://img.shields.io/badge/version-v0.1.1-2ea44f.svg)](https://github.com/Mrp168/fastfm/releases)
+[![Version](https://img.shields.io/badge/version-v0.1.2-2ea44f.svg)](https://github.com/Mrp168/fastfm/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%2B%20ARM64-lightgrey.svg)](#download)
 [![Build](https://github.com/Mrp168/fastfm/actions/workflows/build.yml/badge.svg)](https://github.com/Mrp168/fastfm/actions/workflows/build.yml)
 
-[![Download fastfm for Windows](https://img.shields.io/badge/Download_for_Windows-MSI_Installer_%7C_Portable_ZIP-2ea44f?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/Mrp168/fastfm/releases/tag/v0.1.1)
+[![Download fastfm for Windows](https://img.shields.io/badge/Download_for_Windows-MSI_Installer_%7C_Portable_ZIP-2ea44f?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/Mrp168/fastfm/releases/tag/v0.1.2)
 
 </div>
 
@@ -47,16 +47,16 @@ Most modern file managers carry a heavy UI stack between you and your files. fas
 
 ## Download
 
-**[fastfm v0.1.1](https://github.com/Mrp168/fastfm/releases/tag/v0.1.1)** — for Windows x64 and ARM64:
+**[fastfm v0.1.2](https://github.com/Mrp168/fastfm/releases/tag/v0.1.2)** — for Windows x64 and ARM64:
 
 | | Installer | Portable |
 | --- | --- | --- |
-| Windows x64 | [fastfm-v0.1.1-windows-x64.msi](https://github.com/Mrp168/fastfm/releases/download/v0.1.1/fastfm-v0.1.1-windows-x64.msi) | [fastfm-v0.1.1-windows-x64-portable.zip](https://github.com/Mrp168/fastfm/releases/download/v0.1.1/fastfm-v0.1.1-windows-x64-portable.zip) |
-| Windows ARM64 | [fastfm-v0.1.1-windows-arm64.msi](https://github.com/Mrp168/fastfm/releases/download/v0.1.1/fastfm-v0.1.1-windows-arm64.msi) | [fastfm-v0.1.1-windows-arm64-portable.zip](https://github.com/Mrp168/fastfm/releases/download/v0.1.1/fastfm-v0.1.1-windows-arm64-portable.zip) |
+| Windows x64 | [fastfm-v0.1.2-windows-x64.msi](https://github.com/Mrp168/fastfm/releases/download/v0.1.2/fastfm-v0.1.2-windows-x64.msi) (1.57 MB) | [fastfm-v0.1.2-windows-x64-portable.zip](https://github.com/Mrp168/fastfm/releases/download/v0.1.2/fastfm-v0.1.2-windows-x64-portable.zip) (1.53 MB) |
+| Windows ARM64 | [fastfm-v0.1.2-windows-arm64.msi](https://github.com/Mrp168/fastfm/releases/download/v0.1.2/fastfm-v0.1.2-windows-arm64.msi) (1.47 MB) | [fastfm-v0.1.2-windows-arm64-portable.zip](https://github.com/Mrp168/fastfm/releases/download/v0.1.2/fastfm-v0.1.2-windows-arm64-portable.zip) (1.44 MB) |
 
 The portable ZIP needs no installation — unzip and run `fastfm.exe`.
 
-The binaries are not code-signed yet, so Windows SmartScreen may warn on first run ("More info" → "Run anyway"). Verify your download against `SHA256SUMS.txt` on the release page.  ![VirusTotal: all four v0.1.1 files scan clean](docs/virustotal.png)  VirusTotal reports: [x64 MSI](https://www.virustotal.com/gui/file/2464a5d44101dbc33f89d92d836a3766ec9fc18e054bdb61cdbe033cceaab8b2) (0/62) · [x64 portable](https://www.virustotal.com/gui/file/6a33aa7c184696d5e1079387c77e167c26b08f768bf372d7e959613f2fc532bb) (0/60) · [ARM64 MSI](https://www.virustotal.com/gui/file/a96f413ca57bc95b7504e5f65da5449d6ca09b3aefbf5ad548cc2b3337e34c74) (0/60) · [ARM64 portable](https://www.virustotal.com/gui/file/b0d4dcb98ecf6268cbdc7ac6c4aabf5a4ecbcc8dda31076ad21716816cd0896a) (0/60)
+The binaries are not code-signed yet, so Windows SmartScreen may warn on first run ("More info" → "Run anyway"). Verify your download against `SHA256SUMS.txt` on the release page.  ![VirusTotal: all four v0.1.2 files scan clean](docs/virustotal.png)  VirusTotal reports: [x64 MSI](https://www.virustotal.com/gui/file/4d04bd7d80ae6661d835a30a84d4c721efb5e48cdd3549b97636ec6415934054) (0/40) · [x64 portable](https://www.virustotal.com/gui/file/7e727fdc27a3c35c51a93099b1c79bfb3fe9565a37e5a9d35b2e06955f3bd809) (0/68) · [ARM64 MSI](https://www.virustotal.com/gui/file/8f1c10fb0516d6c0fcaa33d92c0dc0f979465e696d4bafcb645323a362cd81b7) (0/62) · [ARM64 portable](https://www.virustotal.com/gui/file/31d54789bb2556099146689afcd3166f56d7517aff95382bc441182e81a04b75) (0/50)
 
 
 
@@ -84,7 +84,7 @@ Measured on the author's machine: Ryzen 7 9700X, 32 GB RAM, Gen4 SSD, Windows, e
 | Copy 10,000 × 4 KB files → C: (2 threads, median) | 1.72 s |
 | MFT size index, 1.44M files | ~1.3–1.6 s (background) |
 | RAM at startup | 7–11 MB |
-| Binary size | 3.2 MB exe (1.48 MB x64 portable zip, 1.52 MB x64 MSI installer) |
+| Binary size | 3.2 MB exe (1.53 MB x64 portable zip, 1.57 MB x64 MSI installer) |
 
 Notes from tuning, for the curious:
 
@@ -119,7 +119,7 @@ NVMe, warm cache. Stillfeather — Intel Core Ultra 5 245KF, 32 GB, NVMe.
 |  | fastfm | File Explorer | WinRust | Flux | RustCommander | Stillfeather |
 | --- | --- | --- | --- | --- | --- | --- |
 | Stack | Rust, Win32 + GDI | Native Windows shell | Rust, Win32 | Rust, Win32 + Direct2D | Rust, Win32 | Rust, Win32 |
-| Size | 1.48 MB portable ZIP / 1.52 MB MSI installer | Built into Windows (3,280 KB binary) | 1,284 KB file-manager binary | ~2 MB exe + `7z.dll` | ~4.6 MB exe | 3.4 MB program |
+| Size | 1.53 MB portable ZIP / 1.57 MB MSI installer | Built into Windows (3,280 KB binary) | 1,284 KB file-manager binary | ~2 MB exe + `7z.dll` | ~4.6 MB exe | 3.4 MB program |
 | Platforms | Windows x64 + ARM64 | Windows x64 + ARM64 | Windows x64 | Windows x64 | Windows x64 | Windows 11 x64 |
 | Installer + portable | Both | Built in | Installer (whole shell) | Install script / portable | Release ZIP | Installer |
 | Archives as folders | ZIP, multipart | ZIP | ZIP, 7z, RAR, TAR | ZIP, 7z, RAR, TAR, TAR.GZ | ZIP, 7z, TAR, RAR | — |
@@ -141,8 +141,8 @@ numbers yourself with `--diag` and `--bench`.
 - Live directory sync via USN journal
 - Instant folder sizes via MFT index (lazy per drive, scoped cache)
 - Archives as folders (zip and multipart), Quick Look-style preview
-- Pinned Quick Access folders (persisted, reorderable) and Open in Terminal (`Alt+T`) *(next release)*
-- Also in the next release (not in the v0.1.1 download): faster large-folder and archive browsing, MSI desktop shortcut with same-version upgrade and optional auto-launch, the default-open-verb shell fix, PE version sync, Recycle Bin Original Location column (sortable/resizable), live multi-drive watcher, and scrollable sidebar
+- Pinned Quick Access folders (persisted, reorderable) and Open in Terminal (`Alt+T`)
+- Also in the next release (not in the v0.1.2 download): faster large-folder and archive browsing, MSI desktop shortcut with same-version upgrade and optional auto-launch, the default-open-verb shell fix, PE version sync, Recycle Bin Original Location column (sortable/resizable), live multi-drive watcher, and scrollable sidebar
 - Built-in Recycle Bin: browse, restore selected/all, empty with live total size, delete permanently, safe double-click preview/open for recycled files and folders
 - Undo/redo, batch rename
 - Explorer context-menu integration (`--install-shell` / `--uninstall-shell`)
