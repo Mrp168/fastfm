@@ -225,6 +225,7 @@ const DEFAULT_NAME_COL_W: f32 = 340.0;
 static LIVE_NAME_COL_W: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(340);
 static LIVE_SIZE_COL_W: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(105);
 static LIVE_DATE_COL_W: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(148);
+static LIVE_ORIG_COL_W: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(240);
 
 #[derive(Clone)]
 struct MarqueeDrag {
@@ -290,14 +291,16 @@ fn pane_columns_ext(
         0.0
     };
     let actual_size_w = size_w.min((avail - actual_date_w - 90.0).max(60.0));
-    if show_date && avail >= 500.0 {
-        let orig_w = ((avail - actual_size_w - actual_date_w) * 0.42).clamp(140.0, 380.0);
-        let max_name_w = (avail - actual_size_w - actual_date_w - orig_w).max(110.0);
+    if show_date && avail >= 460.0 {
+        let orig_req = cur_orig_col_w().clamp(100.0, 520.0);
+        let max_orig_w = (avail - actual_size_w - actual_date_w - 110.0).max(100.0);
+        let actual_orig_w = orig_req.min(max_orig_w);
+        let max_name_w = (avail - actual_size_w - actual_date_w - actual_orig_w).max(110.0);
         let actual_name_w = name_w.clamp(110.0, max_name_w);
         let size_left = p_left + actual_name_w;
         let date_left = size_left + actual_size_w;
         let date_right = date_left + actual_date_w;
-        let orig_right = (date_right + orig_w).min(pane_inner_right);
+        let orig_right = (date_right + actual_orig_w).min(pane_inner_right);
         return (
             true,
             size_left,
@@ -322,11 +325,17 @@ fn cur_date_col_w() -> f32 {
     LIVE_DATE_COL_W.load(std::sync::atomic::Ordering::Relaxed) as f32
 }
 
+#[inline]
+fn cur_orig_col_w() -> f32 {
+    LIVE_ORIG_COL_W.load(std::sync::atomic::Ordering::Relaxed) as f32
+}
+
 fn sort_key_to_u8(k: SortKey) -> u8 {
     match k {
         SortKey::Name => 0,
         SortKey::Size => 1,
         SortKey::Modified => 2,
+        SortKey::OriginalLocation => 3,
     }
 }
 
@@ -334,7 +343,27 @@ fn u8_to_sort_key(v: u8) -> SortKey {
     match v {
         1 => SortKey::Size,
         2 => SortKey::Modified,
+        3 => SortKey::OriginalLocation,
         _ => SortKey::Name,
+    }
+}
+
+fn sort_tab_view(tab: &mut Tab) {
+    if tab.is_recycle && tab.sort_key == SortKey::OriginalLocation {
+        let metas = &tab.recycle_meta;
+        tab.listing.sort_view_by_utf16_key(tab.sort_asc, |idx| {
+            metas
+                .get(idx as usize)
+                .map(|m| m.original_dir_utf16.as_slice())
+                .unwrap_or(&[])
+        });
+    } else {
+        let key = if !tab.is_recycle && tab.sort_key == SortKey::OriginalLocation {
+            SortKey::Name
+        } else {
+            tab.sort_key
+        };
+        tab.listing.sort_view_parallel(key, tab.sort_asc);
     }
 }
 const FILTER_BOX_W: f32 = 190.0;
@@ -1567,6 +1596,7 @@ struct AppState {
     col_name_w: f32,
     col_size_w: f32,
     col_date_w: f32,
+    col_orig_w: f32,
     folder_sorts: std::collections::HashMap<String, (SortKey, bool)>,
     preview_worker: crate::preview::PreviewWorker,
     preview_req_path: Option<PathBuf>,
@@ -1604,6 +1634,9 @@ struct AppState {
     dragging_thumb: bool,
     dragging_pane_right: bool,
     drag_offset_y: f32,
+    sidebar_scroll_px: f32,
+    dragging_sidebar_thumb: bool,
+    sidebar_drag_offset_y: f32,
     pending_drag: Option<PendingDrag>,
     marquee: Option<MarqueeDrag>,
     drop_state: Option<DropState>,
@@ -1698,6 +1731,10 @@ impl AppState {
         }
         if self.dragging_thumb {
             self.dragging_thumb = false;
+            changed = true;
+        }
+        if self.dragging_sidebar_thumb {
+            self.dragging_sidebar_thumb = false;
             changed = true;
         }
         if self.marquee.take().is_some() {
@@ -2352,7 +2389,7 @@ impl AppState {
             } else {
                 (pl, pr)
             };
-            let (show_date, size_left, date_left, date_right, _, _) = pane_columns_ext(
+            let (show_date, size_left, date_left, date_right, orig_col, _) = pane_columns_ext(
                 p_left,
                 p_right,
                 self.col_name_w,
@@ -2360,6 +2397,11 @@ impl AppState {
                 self.col_date_w,
                 self.tab().is_recycle,
             );
+            if let Some((_, orig_right)) = orig_col {
+                if (x - orig_right).abs() <= 6.5 {
+                    return 7; // Original Location right divider
+                }
+            }
             if show_date && (x - date_right).abs() <= 6.5 {
                 return 6; // Modified / Date Deleted right divider
             }
@@ -2631,6 +2673,8 @@ impl AppState {
             rt.scroll_px = rt.scroll_px.clamp(0.0, max_r);
             rt.scroll_target_px = rt.scroll_target_px.clamp(0.0, max_r);
         }
+        let max_sb = self.sidebar_max_scroll();
+        self.sidebar_scroll_px = self.sidebar_scroll_px.clamp(0.0, max_sb);
     }
 
     fn tab_width(&self) -> f32 {
@@ -2963,12 +3007,46 @@ impl AppState {
         self.thumb_metrics_for(self.tab())
     }
 
-    fn sidebar_hit_test(&self, x: f32, y: f32) -> Option<SidebarTarget> {
-        let pl = self.pane_left();
-        if pl <= 0.0 || x >= pl || y < self.body_top() || y >= self.list_bottom() {
+    fn sidebar_content_height(&self) -> f32 {
+        let mut h = 8.0f32;
+        if !self.sidebar.quick.is_empty() {
+            h += SIDEBAR_SEC_H + (self.sidebar.quick.len() as f32 * SIDEBAR_QUICK_H) + 10.0;
+        }
+        if !self.sidebar.drives.is_empty() {
+            h += SIDEBAR_SEC_H + (self.sidebar.drives.len() as f32 * SIDEBAR_DRIVE_H);
+        }
+        h + 8.0
+    }
+
+    fn sidebar_viewport_height(&self) -> f32 {
+        (self.list_bottom() - self.body_top()).max(1.0)
+    }
+
+    fn sidebar_max_scroll(&self) -> f32 {
+        (self.sidebar_content_height() - self.sidebar_viewport_height()).max(0.0)
+    }
+
+    fn sidebar_thumb_metrics(&self) -> Option<(f32, f32)> {
+        let max_s = self.sidebar_max_scroll();
+        if max_s <= 0.0 {
             return None;
         }
-        let mut cy = self.body_top() + 6.0;
+        let vp_h = self.sidebar_viewport_height();
+        let content_h = self.sidebar_content_height();
+        let thumb_h = ((vp_h / content_h) * vp_h).clamp(24.0, vp_h);
+        let thumb_y = self.body_top() + (self.sidebar_scroll_px / max_s) * (vp_h - thumb_h);
+        Some((thumb_y, thumb_h))
+    }
+
+    fn sidebar_hit_test(&self, x: f32, y: f32) -> Option<SidebarTarget> {
+        let pl = self.pane_left();
+        if pl <= 0.0 || x < 0.0 || x >= pl || y < self.body_top() || y >= self.list_bottom() {
+            return None;
+        }
+        if self.sidebar_max_scroll() > 0.0 && x >= pl - 11.0 {
+            return None;
+        }
+        let mut cy = self.body_top() + 8.0 - self.sidebar_scroll_px;
         if !self.sidebar.quick.is_empty() {
             cy += SIDEBAR_SEC_H;
             for i in 0..self.sidebar.quick.len() {
@@ -2977,7 +3055,7 @@ impl AppState {
                 }
                 cy += SIDEBAR_QUICK_H;
             }
-            cy += 8.0;
+            cy += 10.0;
         }
         if !self.sidebar.drives.is_empty() {
             cy += SIDEBAR_SEC_H;
@@ -3000,6 +3078,8 @@ impl AppState {
 
     fn reload_sidebar(&mut self) {
         self.sidebar = SidebarData::load_with_pins(&self.config.pinned_folders);
+        let max_sb = self.sidebar_max_scroll();
+        self.sidebar_scroll_px = self.sidebar_scroll_px.clamp(0.0, max_sb);
     }
 
     fn is_builtin_quick_path(&self, path: &Path) -> bool {
@@ -3308,7 +3388,7 @@ impl AppState {
         } else if target_is_recycle {
             tab.sort_key = SortKey::Modified;
             tab.sort_asc = false;
-        } else if tab.is_recycle {
+        } else if tab.is_recycle || tab.sort_key == SortKey::OriginalLocation {
             tab.sort_key = SortKey::Name;
             tab.sort_asc = true;
         }
@@ -3906,6 +3986,9 @@ impl AppState {
                     t.is_zip = payload.is_zip;
                     t.is_recycle = payload.is_recycle;
                     t.recycle_meta = payload.recycle_meta;
+                    if t.is_recycle && t.sort_key == SortKey::OriginalLocation {
+                        sort_tab_view(t);
+                    }
                     t.dir_size_state.clear();
                     t.dir_size_state.resize(entry_len, 0);
 
@@ -4646,8 +4729,9 @@ impl AppState {
         let query = tab.filter.clone();
         let sk = tab.sort_key;
         let sa = tab.sort_asc;
+        let _ = (sk, sa);
         tab.listing.filter_view(&query);
-        tab.listing.sort_view_parallel(sk, sa);
+        sort_tab_view(tab);
         tab.last_sort_ms = t0.elapsed().as_secs_f64() * 1000.0;
         tab.scroll_px = 0.0; tab.scroll_target_px = 0.0;
         tab.sel.clear_bits();
@@ -4667,7 +4751,7 @@ impl AppState {
             tab.sort_asc = !tab.sort_asc;
         } else {
             tab.sort_key = key;
-            tab.sort_asc = matches!(key, SortKey::Name);
+            tab.sort_asc = matches!(key, SortKey::Name | SortKey::OriginalLocation);
         }
         let sk = tab.sort_key;
         let sa = tab.sort_asc;
@@ -4676,7 +4760,7 @@ impl AppState {
             self.folder_sorts.insert(norm_dir, (sk, sa));
         }
         let tab = self.tab_mut();
-        tab.listing.sort_view_parallel(sk, sa);
+        sort_tab_view(tab);
         tab.last_sort_ms = t0.elapsed().as_secs_f64() * 1000.0;
         tab.scroll_px = 0.0; tab.scroll_target_px = 0.0;
         self.refresh_status_text();
@@ -5556,9 +5640,31 @@ impl AppState {
                 );
                 IntersectClipRect(dc, 0, body_top_px, pane_l_px - 1, list_bot_px);
 
+                let sb_content_h = {
+                    let mut h = 8.0f32;
+                    if !self.sidebar.quick.is_empty() {
+                        h += SIDEBAR_SEC_H
+                            + (self.sidebar.quick.len() as f32 * SIDEBAR_QUICK_H)
+                            + 10.0;
+                    }
+                    if !self.sidebar.drives.is_empty() {
+                        h += SIDEBAR_SEC_H + (self.sidebar.drives.len() as f32 * SIDEBAR_DRIVE_H);
+                    }
+                    h + 8.0
+                };
+                let sb_vp_h = (list_bot - body_top).max(1.0);
+                let sb_max_s = (sb_content_h - sb_vp_h).max(0.0);
+                let sb_thumb = if sb_max_s > 0.0 {
+                    let thumb_h = ((sb_vp_h / sb_content_h) * sb_vp_h).clamp(24.0, sb_vp_h);
+                    let thumb_y =
+                        body_top + (self.sidebar_scroll_px / sb_max_s) * (sb_vp_h - thumb_h);
+                    Some((thumb_y, thumb_h))
+                } else {
+                    None
+                };
                 let sb_x1 = s_px(8.0, scale);
-                let sb_x2 = pane_l_px - s_px(8.0, scale);
-                let mut cy = body_top + 8.0;
+                let sb_x2 = pane_l_px - s_px(if sb_thumb.is_some() { 13.0 } else { 8.0 }, scale);
+                let mut cy = body_top + 8.0 - self.sidebar_scroll_px;
                 if !self.sidebar.quick.is_empty() {
                     SelectObject(dc, gdi.font_small);
                     SetTextColor(dc, gdi.colors.muted);
@@ -5766,6 +5872,21 @@ impl AppState {
                         }
                         cy += SIDEBAR_DRIVE_H;
                     }
+                }
+                if let Some((thumb_y, thumb_h)) = sb_thumb {
+                    fill_round_rect(
+                        dc,
+                        s_px(pane_l - 8.5, scale),
+                        s_px(thumb_y + 2.0, scale),
+                        s_px(pane_l - 3.0, scale),
+                        s_px(thumb_y + thumb_h - 2.0, scale),
+                        s_px(2.5, scale).max(2),
+                        if self.dragging_sidebar_thumb {
+                            gdi.br_thumb_active
+                        } else {
+                            gdi.br_thumb
+                        },
+                    );
                 }
                 SelectClipRgn(dc, std::ptr::null_mut());
             }
@@ -6414,7 +6535,13 @@ unsafe fn draw_file_pane(
     }
     .encode_utf16()
     .collect();
-    let h_orig: Vec<u16> = "Original Location".encode_utf16().collect();
+    let h_orig: Vec<u16> = if tab.sort_key == SortKey::OriginalLocation {
+        format!("Original Location{arrow}")
+    } else {
+        "Original Location".into()
+    }
+    .encode_utf16()
+    .collect();
 
     // Subtle tick at the right edge of the table to mark where the free-space gutter begins
     if content_right + 4.0 < p_right - SCROLLBAR_W - 6.0 {
@@ -6516,15 +6643,30 @@ unsafe fn draw_file_pane(
         );
     }
     if let Some((orig_l_px, orig_r_px)) = orig_col_px {
+        let orig_prs = pressed_header == Some(SortKey::OriginalLocation);
+        let orig_hov = hovered_header == Some(SortKey::OriginalLocation);
+        if orig_prs {
+            draw_round_box(dc, orig_l_px + hdr_pad_x, hy1, orig_r_px - 1, hy2, hdr_r, gdi.br_select, gdi.pen_accent);
+        } else if orig_hov {
+            fill_round_rect(dc, orig_l_px + hdr_pad_x, hy1, orig_r_px - 1, hy2, hdr_r, gdi.br_hover);
+        }
         SelectObject(dc, gdi.font_header);
-        SetTextColor(dc, gdi.colors.muted);
+        SetTextColor(
+            dc,
+            if orig_prs || orig_hov || tab.sort_key == SortKey::OriginalLocation {
+                gdi.colors.text
+            } else {
+                gdi.colors.muted
+            },
+        );
+        let orig_dy = if orig_prs { 1 } else { 0 };
         draw_text(
             dc,
             &h_orig,
             orig_l_px + s_px(8.0, scale),
-            hdr_top_px,
+            hdr_top_px + orig_dy,
             orig_r_px - s_px(4.0, scale),
-            list_top_px,
+            list_top_px + orig_dy,
             DT_BASE | DT_LEFT,
         );
     }
@@ -7210,6 +7352,11 @@ pub fn run(initial_dir: &str) -> Result<()> {
                 LIVE_DATE_COL_W.store(w, std::sync::atomic::Ordering::Relaxed);
                 w as f32
             },
+            col_orig_w: {
+                let w = session.col_orig_w.clamp(100, 520);
+                LIVE_ORIG_COL_W.store(w, std::sync::atomic::Ordering::Relaxed);
+                w as f32
+            },
             folder_sorts: session
                 .folder_sorts
                 .iter()
@@ -7251,6 +7398,9 @@ pub fn run(initial_dir: &str) -> Result<()> {
             dragging_thumb: false,
             dragging_pane_right: false,
             drag_offset_y: 0.0,
+            sidebar_scroll_px: 0.0,
+            dragging_sidebar_thumb: false,
+            sidebar_drag_offset_y: 0.0,
             pending_drag: None,
             marquee: None,
             drop_state: None,
@@ -7862,6 +8012,32 @@ unsafe fn handle_chrome_lbutton_down(
         return true;
     }
 
+    // 2.9 Sidebar scrollbar click/drag when sidebar overflows
+    let pl_sb = state.pane_left();
+    if pl_sb > 0.0
+        && x >= pl_sb - 11.0
+        && x < pl_sb
+        && y >= state.body_top()
+        && y < state.list_bottom()
+    {
+        if let Some((thumb_y, thumb_h)) = state.sidebar_thumb_metrics() {
+            if y >= thumb_y && y <= thumb_y + thumb_h {
+                state.sidebar_drag_offset_y = y - thumb_y;
+            } else {
+                let vp_h = state.sidebar_viewport_height();
+                let track_span = (vp_h - thumb_h).max(1.0);
+                let target_top = (y - state.body_top() - thumb_h * 0.5).clamp(0.0, track_span);
+                let max_s = state.sidebar_max_scroll();
+                state.sidebar_scroll_px = (target_top / track_span) * max_s;
+                state.sidebar_drag_offset_y = thumb_h * 0.5;
+            }
+            state.dragging_sidebar_thumb = true;
+            SetCapture(hwnd.0);
+            state.invalidate();
+            return true;
+        }
+    }
+
     // 3. Sidebar clicks
     if let Some(target) = state.sidebar_hit_test(x, y) {
         if let Some(p) = state.sidebar_path(target) {
@@ -7940,7 +8116,7 @@ unsafe fn handle_chrome_lbutton_down(
         state.status_flash = None;
         state.last_error = None;
         state.set_active_pane(clicked_right);
-        let (show_date, size_left, date_left, date_right, _, _) = pane_columns_ext(
+        let (show_date, size_left, date_left, date_right, orig_col, _) = pane_columns_ext(
             p_left,
             p_right,
             state.col_name_w,
@@ -7948,7 +8124,10 @@ unsafe fn handle_chrome_lbutton_down(
             state.col_date_w,
             state.tab().is_recycle,
         );
-        let clicked_col = if show_date && x >= date_left && x <= date_right + 2.0 {
+        let clicked_col = if let Some((orig_l, orig_r)) = orig_col.filter(|&(l, r)| x >= l && x <= r + 4.0) {
+            let _ = (orig_l, orig_r);
+            Some(SortKey::OriginalLocation)
+        } else if show_date && x >= date_left && x <= date_right + 2.0 {
             Some(SortKey::Modified)
         } else if x >= size_left && x < date_left {
             Some(SortKey::Size)
@@ -8479,7 +8658,24 @@ unsafe extern "system" fn wndproc(
                 y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
             };
             ScreenToClient(hwnd.0, &mut pt);
-            let x_dip = pt.x as f32 / (state.dpi / 96.0);
+            let scale_w = state.dpi / 96.0;
+            let x_dip = pt.x as f32 / scale_w;
+            let y_dip = pt.y as f32 / scale_w;
+            if state.pane_left() > 0.0
+                && x_dip >= 0.0
+                && x_dip < state.pane_left()
+                && y_dip >= state.body_top()
+                && y_dip < state.list_bottom()
+            {
+                let max_sb = state.sidebar_max_scroll();
+                if max_sb > 0.0 {
+                    state.sidebar_scroll_px =
+                        (state.sidebar_scroll_px - notches * 42.0).clamp(0.0, max_sb);
+                    state.hovered_sidebar = state.sidebar_hit_test(x_dip, y_dip);
+                    state.invalidate();
+                }
+                return LRESULT(0);
+            }
             if let Some(is_r) = state.pane_at_x(x_dip) {
                 state.mouse_in_right = is_r;
             }
@@ -8521,7 +8717,7 @@ unsafe extern "system" fn wndproc(
                 state.preview_w = (state.dip_w() - x).clamp(180.0, max_pw).round();
                 state.invalidate();
                 return LRESULT(0);
-            } else if state.dragging_splitter == 4 || state.dragging_splitter == 5 || state.dragging_splitter == 6 {
+            } else if state.dragging_splitter >= 4 && state.dragging_splitter <= 7 {
                 let pl = state.pane_left();
                 let pr = state.pane_right();
                 let (p_left, p_right) = if state.is_split() {
@@ -8533,8 +8729,14 @@ unsafe extern "system" fn wndproc(
                 let pane_inner_right = (p_right - SCROLLBAR_W - 6.0).max(p_left + 120.0);
                 let avail = (pane_inner_right - p_left).max(120.0);
                 let show_date = avail >= 340.0;
+                let is_rec = state.tab().is_recycle;
+                let orig_res = if is_rec && show_date && avail >= 460.0 {
+                    state.col_orig_w
+                } else {
+                    0.0
+                };
                 if state.dragging_splitter == 4 {
-                    let max_name = (avail - state.col_size_w - if show_date { state.col_date_w } else { 0.0 }).max(110.0);
+                    let max_name = (avail - state.col_size_w - if show_date { state.col_date_w } else { 0.0 } - orig_res).max(110.0);
                     let w = (x - p_left).clamp(110.0, max_name).round();
                     state.col_name_w = w;
                     LIVE_NAME_COL_W.store(w as i32, std::sync::atomic::Ordering::Relaxed);
@@ -8545,9 +8747,9 @@ unsafe extern "system" fn wndproc(
                         state.col_name_w,
                         state.col_size_w,
                         state.col_date_w,
-                        state.tab().is_recycle,
+                        is_rec,
                     );
-                    let max_size = ((pane_inner_right - size_left - if show_date { state.col_date_w } else { 0.0 }).max(64.0)).min(240.0);
+                    let max_size = ((pane_inner_right - size_left - if show_date { state.col_date_w } else { 0.0 } - orig_res).max(64.0)).min(240.0);
                     let w = (x - size_left).clamp(64.0, max_size).round();
                     state.col_size_w = w;
                     LIVE_SIZE_COL_W.store(w as i32, std::sync::atomic::Ordering::Relaxed);
@@ -8558,12 +8760,25 @@ unsafe extern "system" fn wndproc(
                         state.col_name_w,
                         state.col_size_w,
                         state.col_date_w,
-                        state.tab().is_recycle,
+                        is_rec,
                     );
-                    let max_date = ((pane_inner_right - date_left).max(96.0)).min(260.0);
+                    let max_date = ((pane_inner_right - date_left - orig_res).max(96.0)).min(260.0);
                     let w = (x - date_left).clamp(96.0, max_date).round();
                     state.col_date_w = w;
                     LIVE_DATE_COL_W.store(w as i32, std::sync::atomic::Ordering::Relaxed);
+                } else if state.dragging_splitter == 7 && show_date && is_rec {
+                    let (_, _, _, date_right, _, _) = pane_columns_ext(
+                        p_left,
+                        p_right,
+                        state.col_name_w,
+                        state.col_size_w,
+                        state.col_date_w,
+                        true,
+                    );
+                    let max_orig = ((pane_inner_right - date_right).max(100.0)).min(520.0);
+                    let w = (x - date_right).clamp(100.0, max_orig).round();
+                    state.col_orig_w = w;
+                    LIVE_ORIG_COL_W.store(w as i32, std::sync::atomic::Ordering::Relaxed);
                 }
                 state.invalidate();
                 return LRESULT(0);
@@ -8721,7 +8936,7 @@ unsafe extern "system" fn wndproc(
                 } else {
                     state.tab().is_recycle
                 };
-                let (show_date, size_left, date_left, date_right, _, table_right) = pane_columns_ext(
+                let (show_date, size_left, date_left, date_right, orig_col, table_right) = pane_columns_ext(
                     hp_left,
                     hp_right,
                     state.col_name_w,
@@ -8730,7 +8945,9 @@ unsafe extern "system" fn wndproc(
                     hp_is_rec,
                 );
                 if state.hover_splitter == 0 && y >= pane_hdr_top && y < list_top {
-                    if show_date && x >= date_left && x <= date_right + 2.0 {
+                    if orig_col.is_some_and(|(l, r)| x >= l && x <= r + 4.0) {
+                        new_hdr_hov = Some((is_r, SortKey::OriginalLocation));
+                    } else if show_date && x >= date_left && x <= date_right + 2.0 {
                         new_hdr_hov = Some((is_r, SortKey::Modified));
                     } else if x >= size_left && x < date_left {
                         new_hdr_hov = Some((is_r, SortKey::Size));
@@ -8921,6 +9138,11 @@ unsafe extern "system" fn wndproc(
                 ReleaseCapture();
                 state.invalidate();
                 return LRESULT(0);
+            }
+            if state.dragging_sidebar_thumb {
+                state.dragging_sidebar_thumb = false;
+                ReleaseCapture();
+                state.invalidate();
             }
             if state.dragging_thumb {
                 state.dragging_thumb = false;
@@ -9117,6 +9339,12 @@ unsafe extern "system" fn wndproc(
                     6 => {
                         state.col_date_w = 148.0;
                         LIVE_DATE_COL_W.store(148, std::sync::atomic::Ordering::Relaxed);
+                        state.invalidate();
+                        return LRESULT(0);
+                    }
+                    7 => {
+                        state.col_orig_w = 240.0;
+                        LIVE_ORIG_COL_W.store(240, std::sync::atomic::Ordering::Relaxed);
                         state.invalidate();
                         return LRESULT(0);
                     }
@@ -9800,6 +10028,7 @@ unsafe extern "system" fn wndproc(
             sess.col_name_w = state.col_name_w.round() as i32;
             sess.col_size_w = state.col_size_w.round() as i32;
             sess.col_date_w = state.col_date_w.round() as i32;
+            sess.col_orig_w = state.col_orig_w.round() as i32;
             sess.folder_sorts = state
                 .folder_sorts
                 .iter()

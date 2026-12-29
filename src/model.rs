@@ -28,6 +28,7 @@ pub enum SortKey {
     Name,
     Size,
     Modified,
+    OriginalLocation,
 }
 
 #[derive(Default)]
@@ -184,6 +185,7 @@ impl DirListing {
                     .get_unchecked(a as usize)
                     .cmp(self.modified.get_unchecked(b as usize))
             },
+            SortKey::OriginalLocation => cmp_utf16_ascii_ci(self.name_of(a), self.name_of(b)),
         };
 
         let ord = if ascending { primary } else { primary.reverse() };
@@ -207,6 +209,30 @@ impl DirListing {
         let (dirs, files) = view.split_at_mut(split);
         dirs.sort_unstable_by(|&a, &b| self.cmp_within_group(a, b, key, ascending));
         files.sort_unstable_by(|&a, &b| self.cmp_within_group(a, b, key, ascending));
+        self.view = view;
+    }
+
+    pub fn sort_view_by_utf16_key<'a, F>(&mut self, ascending: bool, key_fn: F)
+    where
+        F: Fn(u32) -> &'a [u16],
+    {
+        if self.view.len() <= 1 {
+            return;
+        }
+        let mut view = std::mem::take(&mut self.view);
+        let split = self.partition_dirs_first(&mut view);
+        let (dirs, files) = view.split_at_mut(split);
+        let cmp_pair = |&a: &u32, &b: &u32| {
+            let primary = cmp_utf16_ascii_ci(key_fn(a), key_fn(b));
+            let ord = if ascending { primary } else { primary.reverse() };
+            if ord == Ordering::Equal {
+                cmp_utf16_ascii_ci(self.name_of(a), self.name_of(b))
+            } else {
+                ord
+            }
+        };
+        dirs.sort_unstable_by(cmp_pair);
+        files.sort_unstable_by(cmp_pair);
         self.view = view;
     }
 

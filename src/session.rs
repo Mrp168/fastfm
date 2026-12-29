@@ -56,6 +56,7 @@ pub struct SessionState {
     pub col_name_w: i32,
     pub col_size_w: i32,
     pub col_date_w: i32,
+    pub col_orig_w: i32,
     pub folder_sorts: Vec<(String, u8, bool)>,
     pub active_tab: usize,
     pub tabs: Vec<PathBuf>,
@@ -76,6 +77,7 @@ impl Default for SessionState {
             col_name_w: 340,
             col_size_w: 96,
             col_date_w: 140,
+            col_orig_w: 240,
             folder_sorts: Vec::new(),
             active_tab: 0,
             tabs: Vec::new(),
@@ -162,6 +164,7 @@ impl SessionState {
         out.push_str(&format!("col_name_w={}\n", self.col_name_w.clamp(110, 900)));
         out.push_str(&format!("col_size_w={}\n", self.col_size_w.clamp(64, 240)));
         out.push_str(&format!("col_date_w={}\n", self.col_date_w.clamp(96, 260)));
+        out.push_str(&format!("col_orig_w={}\n", self.col_orig_w.clamp(100, 520)));
         for (dir, key, asc) in self.folder_sorts.iter().take(64) {
             if !dir.is_empty() && !dir.contains('|') && !dir.contains('\n') && !dir.contains('\r') {
                 out.push_str(&format!("fsort={}|{}|{}\n", dir, key, if *asc { 1 } else { 0 }));
@@ -230,6 +233,11 @@ impl SessionState {
                         s.col_date_w = w.clamp(96, 260);
                     }
                 }
+                "col_orig_w" => {
+                    if let Ok(w) = v.parse::<i32>() {
+                        s.col_orig_w = w.clamp(100, 520);
+                    }
+                }
                 "fsort" => {
                     let mut parts = v.split('|');
                     if let (Some(d), Some(k), Some(a)) = (parts.next(), parts.next(), parts.next()) {
@@ -296,6 +304,7 @@ pub fn run_session_self_test() -> (bool, String) {
         col_name_w: 380,
         col_size_w: 112,
         col_date_w: 164,
+        col_orig_w: 260,
         folder_sorts: vec![("c:\\downloads".to_string(), 2, false)],
         active_tab: 0,
         tabs: vec![d1.clone(), d2],
