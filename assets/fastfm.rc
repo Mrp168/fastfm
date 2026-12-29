@@ -2,10 +2,10 @@
 1 24 "fastfm.manifest"
 
 1 VERSIONINFO
-FILEVERSION     0,1,0,0
-PRODUCTVERSION  0,1,0,0
+FILEVERSION     @FASTFM_VER_COMMA@
+PRODUCTVERSION  @FASTFM_VER_COMMA@
 FILEFLAGSMASK   0x3fL
-FILEFLAGS       0x2L
+FILEFLAGS       @FASTFM_FILEFLAGS@
 FILEOS          0x40004L
 FILETYPE        0x1L
 FILESUBTYPE     0x0L
@@ -16,12 +16,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "fastfm"
             VALUE "FileDescription",  "fastfm - Native Win32/GDI File Manager"
-            VALUE "FileVersion",      "0.1.0-beta.1"
+            VALUE "FileVersion",      "@FASTFM_VER_STR@"
             VALUE "InternalName",     "fastfm"
             VALUE "LegalCopyright",   "MIT License"
             VALUE "OriginalFilename", "fastfm.exe"
             VALUE "ProductName",      "fastfm"
-            VALUE "ProductVersion",   "0.1.0-beta.1"
+            VALUE "ProductVersion",   "@FASTFM_VER_STR@"
         END
     END
     BLOCK "VarFileInfo"

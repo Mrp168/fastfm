@@ -6963,6 +6963,8 @@ pub fn run(initial_dir: &str) -> Result<()> {
     if args.iter().any(|a| matches!(a.as_str(), "--diag" | "--bench" | "--test")) {
         let test_open = args.iter().any(|a| a == "--test-open");
         let code = run_diagnostics(test_open);
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        let _ = std::io::Write::flush(&mut std::io::stderr());
         std::process::exit(code);
     }
 

@@ -4,6 +4,8 @@ use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=Cargo.toml");
+    println!("cargo:rerun-if-env-changed=CARGO_PKG_VERSION");
     println!("cargo:rerun-if-changed=assets/fastfm.rc");
     println!("cargo:rerun-if-changed=assets/fastfm.ico");
     println!("cargo:rerun-if-changed=assets/fastfm.manifest");
@@ -17,6 +19,24 @@ fn main() {
     let rc_file = assets_dir.join("fastfm.rc");
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
 
+    let pkg_ver = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".into());
+    let maj = env::var("CARGO_PKG_VERSION_MAJOR").unwrap_or_else(|_| "0".into());
+    let min = env::var("CARGO_PKG_VERSION_MINOR").unwrap_or_else(|_| "0".into());
+    let pat = env::var("CARGO_PKG_VERSION_PATCH").unwrap_or_else(|_| "0".into());
+    let pre = env::var("CARGO_PKG_VERSION_PRE").unwrap_or_default();
+    let ver_comma = format!("{maj},{min},{pat},0");
+    let file_flags = if pre.is_empty() { "0x0L" } else { "0x2L" };
+
+    let rc_template = std::fs::read_to_string(&rc_file)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", rc_file.display()));
+    let rc_rendered = rc_template
+        .replace("@FASTFM_VER_COMMA@", &ver_comma)
+        .replace("@FASTFM_VER_STR@", &pkg_ver)
+        .replace("@FASTFM_FILEFLAGS@", file_flags);
+    let gen_rc = out_dir.join("fastfm.rc");
+    std::fs::write(&gen_rc, rc_rendered)
+        .unwrap_or_else(|e| panic!("failed to write {}: {e}", gen_rc.display()));
+
     if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         let rc_exe = find_windows_rc().expect(
             "Windows SDK rc.exe not found; install Windows 10/11 SDK via Visual Studio Build Tools",
@@ -28,7 +48,7 @@ fn main() {
             .arg(&assets_dir)
             .arg("/fo")
             .arg(&res_out)
-            .arg(&rc_file)
+            .arg(&gen_rc)
             .status()
             .unwrap_or_else(|e| panic!("failed to run {}: {e}", rc_exe.display()));
         assert!(status.success(), "rc.exe failed with status {status}");
@@ -38,7 +58,7 @@ fn main() {
         let status = Command::new("windres")
             .arg("-I")
             .arg(&assets_dir)
-            .arg(&rc_file)
+            .arg(&gen_rc)
             .arg("-O")
             .arg("coff")
             .arg("-o")
