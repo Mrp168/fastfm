@@ -49,7 +49,7 @@
 | | نصب‌کننده | قابل‌حمل |
 | --- | --- | --- |
 | Windows x64 | [fastfm-v0.1.2-windows-x64.msi](https://github.com/Mrp168/fastfm/releases/download/v0.1.2/fastfm-v0.1.2-windows-x64.msi) (1.57 MB) | [fastfm-v0.1.2-windows-x64-portable.zip](https://github.com/Mrp168/fastfm/releases/download/v0.1.2/fastfm-v0.1.2-windows-x64-portable.zip) (1.53 MB) |
-| Windows ARM64 | [fastfm-v0.1.2-windows-arm64.msi](https://github.com/Mrp168/fastfm/releases/download/v0.1.2/fastfm-v0.1.2-windows-arm64.msi) (1.43 MB) | [fastfm-v0.1.2-windows-arm64-portable.zip](https://github.com/Mrp168/fastfm/releases/download/v0.1.2/fastfm-v0.1.2-windows-arm64-portable.zip) (1.40 MB) |
+| Windows ARM64 | [fastfm-v0.1.2-windows-arm64.msi](https://github.com/Mrp168/fastfm/releases/download/v0.1.2/fastfm-v0.1.2-windows-arm64.msi) (1.47 MB) | [fastfm-v0.1.2-windows-arm64-portable.zip](https://github.com/Mrp168/fastfm/releases/download/v0.1.2/fastfm-v0.1.2-windows-arm64-portable.zip) (1.44 MB) |
 
 نسخه قابل‌حمل ZIP نیازی به نصب ندارد — از حالت فشرده خارج کنید و `fastfm.exe` را اجرا کنید.
 
