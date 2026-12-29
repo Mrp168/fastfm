@@ -9840,7 +9840,7 @@ unsafe extern "system" fn wndproc(
                 state.open_settings_window();
                 return LRESULT(0);
             }
-            if ctrl && shift && vk == b'T' as u16 {
+            if ctrl && shift && vk == b'P' as u16 {
                 let next = state.config.next_preset_name().to_string();
                 state.apply_theme_preset(&next, true);
                 return LRESULT(0);

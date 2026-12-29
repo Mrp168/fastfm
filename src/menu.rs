@@ -332,7 +332,7 @@ unsafe fn append_theme_submenu(parent: *mut c_void, active_theme: &str) {
     add_item(sub, CMD_OPEN_CONFIG, "Edit config.toml...", true);
     add_item(sub, CMD_RELOAD_CONFIG, "Reload config.toml", true);
 
-    let title = wide("Theme\tCtrl+Shift+T");
+    let title = wide("Theme\tCtrl+Shift+P");
     AppendMenuW(parent, MF_POPUP, sub as usize, title.as_ptr());
 }
 

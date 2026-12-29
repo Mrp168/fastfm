@@ -479,7 +479,7 @@ impl AppConfig {
         let body = format!(
             "# fastfm configuration\n\
              # Presets: graphite, paper, obsidian, windy, nord, monochrome, gruvbox, tokyo\n\
-             # Press Ctrl+, for Settings, Ctrl+Shift+T to cycle themes, or F5 to reload.\n\n\
+             # Press Ctrl+, for Settings, Ctrl+Shift+P to cycle themes, or F5 to reload.\n\n\
              # Appearance\n\
              theme = \"{}\"\n\
              show_sidebar = {}\n\
