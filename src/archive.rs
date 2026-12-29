@@ -968,6 +968,222 @@ pub fn extract_archive_parallel(
     extract_with_rarchive(&resolved, dest_dir, progress)
 }
 
+mod nt_extract {
+    use super::{to_extended_wide_null, CreateFileW, INVALID_HANDLE_VALUE};
+    use std::ffi::c_void;
+    use std::path::Path;
+
+    const FILE_LIST_DIRECTORY: u32 = 0x0001;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const FILE_SHARE_ALL: u32 = 0x0000_0001 | 0x0000_0002 | 0x0000_0004;
+    const OPEN_EXISTING: u32 = 3;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+
+    const NT_OBJ_CASE_INSENSITIVE: u32 = 0x0000_0040;
+    const NT_FILE_WRITE_DATA: u32 = 0x0000_0002;
+    const NT_SYNCHRONIZE: u32 = 0x0010_0000;
+    const NT_FILE_OVERWRITE_IF: u32 = 5;
+    // FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE | FILE_SEQUENTIAL_ONLY
+    const NT_OPEN_DST_OPTS: u32 = 0x0000_0064;
+    const FILE_ATTRIBUTE_NORMAL: u32 = 0x0000_0080;
+
+    #[repr(C)]
+    struct NtUnicodeString {
+        length: u16,
+        maximum_length: u16,
+        buffer: *const u16,
+    }
+
+    #[repr(C)]
+    struct NtObjectAttributes {
+        length: u32,
+        root_directory: *mut c_void,
+        object_name: *const NtUnicodeString,
+        attributes: u32,
+        security_descriptor: *const c_void,
+        security_quality_of_service: *const c_void,
+    }
+
+    #[repr(C)]
+    struct NtIoStatusBlock {
+        status: isize,
+        information: usize,
+    }
+
+    #[link(name = "ntdll")]
+    #[allow(non_snake_case, clashing_extern_declarations)]
+    extern "system" {
+        fn NtCreateFile(
+            FileHandle: *mut *mut c_void,
+            DesiredAccess: u32,
+            ObjectAttributes: *const NtObjectAttributes,
+            IoStatusBlock: *mut NtIoStatusBlock,
+            AllocationSize: *const i64,
+            FileAttributes: u32,
+            ShareAccess: u32,
+            CreateDisposition: u32,
+            CreateOptions: u32,
+            EaBuffer: *const c_void,
+            EaLength: u32,
+        ) -> i32;
+        fn NtWriteFile(
+            FileHandle: *mut c_void,
+            Event: *mut c_void,
+            ApcRoutine: *const c_void,
+            ApcContext: *const c_void,
+            IoStatusBlock: *mut NtIoStatusBlock,
+            Buffer: *const c_void,
+            Length: u32,
+            ByteOffset: *const i64,
+            Key: *const u32,
+        ) -> i32;
+        fn NtClose(Handle: *mut c_void) -> i32;
+    }
+
+    pub struct DirHandle {
+        raw: *mut c_void,
+    }
+
+    unsafe impl Send for DirHandle {}
+    unsafe impl Sync for DirHandle {}
+
+    impl DirHandle {
+        pub fn open(dir: &Path) -> Self {
+            let w = to_extended_wide_null(dir);
+            let h = unsafe {
+                CreateFileW(
+                    w.as_ptr(),
+                    FILE_LIST_DIRECTORY | SYNCHRONIZE,
+                    FILE_SHARE_ALL,
+                    std::ptr::null(),
+                    OPEN_EXISTING,
+                    FILE_FLAG_BACKUP_SEMANTICS,
+                    std::ptr::null_mut(),
+                )
+            };
+            let raw = if h == INVALID_HANDLE_VALUE {
+                std::ptr::null_mut()
+            } else {
+                h
+            };
+            Self { raw }
+        }
+
+        #[inline(always)]
+        pub fn ptr(&self) -> *mut c_void {
+            self.raw
+        }
+    }
+
+    impl Drop for DirHandle {
+        fn drop(&mut self) {
+            if !self.raw.is_null() {
+                unsafe {
+                    NtClose(self.raw);
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub fn write_file_relative_nt(
+        dir_handle: *mut c_void,
+        leaf_utf16: &[u16],
+        data: &[u8],
+    ) -> Result<(), String> {
+        if leaf_utf16.is_empty() || leaf_utf16.len() > 16_384 {
+            return Err("Invalid filename length".into());
+        }
+        let byte_len = (leaf_utf16.len() * 2) as u16;
+        let uname = NtUnicodeString {
+            length: byte_len,
+            maximum_length: byte_len,
+            buffer: leaf_utf16.as_ptr(),
+        };
+        let oa = NtObjectAttributes {
+            length: std::mem::size_of::<NtObjectAttributes>() as u32,
+            root_directory: dir_handle,
+            object_name: &uname,
+            attributes: NT_OBJ_CASE_INSENSITIVE,
+            security_descriptor: std::ptr::null(),
+            security_quality_of_service: std::ptr::null(),
+        };
+
+        unsafe {
+            let mut iosb = NtIoStatusBlock {
+                status: 0,
+                information: 0,
+            };
+            let alloc = (data.len() as u64).min(i64::MAX as u64) as i64;
+            let alloc_ptr = if alloc > 0 {
+                &alloc as *const i64
+            } else {
+                std::ptr::null()
+            };
+
+            let mut h: *mut c_void = std::ptr::null_mut();
+            let st = NtCreateFile(
+                &mut h,
+                NT_FILE_WRITE_DATA | NT_SYNCHRONIZE,
+                &oa,
+                &mut iosb,
+                alloc_ptr,
+                FILE_ATTRIBUTE_NORMAL,
+                0,
+                NT_FILE_OVERWRITE_IF,
+                NT_OPEN_DST_OPTS,
+                std::ptr::null(),
+                0,
+            );
+            if st < 0 || h.is_null() {
+                let n = String::from_utf16_lossy(leaf_utf16);
+                return Err(format!("NtCreateFile {n} failed (NTSTATUS 0x{:08X})", st as u32));
+            }
+
+            let mut res = Ok(());
+            let mut off = 0usize;
+            while off < data.len() {
+                let chunk = (data.len() - off).min(16 * 1024 * 1024) as u32;
+                let st_w = NtWriteFile(
+                    h,
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    &mut iosb,
+                    data.as_ptr().add(off) as *const c_void,
+                    chunk,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                );
+                if st_w < 0 || iosb.information == 0 {
+                    res = Err(format!("NtWriteFile failed (NTSTATUS 0x{:08X})", st_w as u32));
+                    break;
+                }
+                off += iosb.information;
+            }
+            NtClose(h);
+            res
+        }
+    }
+}
+
+fn extract_worker_thread_count(file_count: usize, dir_count: usize, avg_bytes: u64) -> usize {
+    if file_count <= 1 {
+        return 1;
+    }
+    let hw = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(8);
+    let cap = if avg_bytes < 64 * 1024 {
+        if dir_count <= 2 { 4 } else { 6 }
+    } else if avg_bytes < 1024 * 1024 {
+        8
+    } else {
+        16
+    };
+    hw.min(cap).min(file_count).max(1)
+}
+
 fn extract_zip_turbo(
     zip_path: &Path,
     mmap: &MmapFile,
@@ -975,96 +1191,183 @@ fn extract_zip_turbo(
     dest_dir: &Path,
     progress: &Arc<OpProgress>,
 ) -> OpSummary {
+    const MAX_CACHED_DIR_HANDLES: usize = 512;
+
     let t0 = Instant::now();
     let stem = archive_output_stem(zip_path);
     let root_out = dest_dir.join(&stem);
     create_dir_win32(&root_out);
 
-    let mut dirs_set: HashSet<PathBuf> = HashSet::new();
     struct TurboTask {
         method: u16,
+        name_len: u16,
+        dir_idx: u32,
+        name_off: u32,
         comp_start: usize,
         comp_len: usize,
         uncomp_size: u64,
-        rel_utf16: Vec<u16>,
     }
 
     let raw = mmap.as_bytes();
-    let mut tasks: Vec<TurboTask> = Vec::with_capacity(entries.len());
+    let mut dir_paths: Vec<PathBuf> = vec![root_out.clone()];
+    let mut dir_map: std::collections::HashMap<String, u32> = std::collections::HashMap::with_capacity(64);
+    dir_map.insert(String::new(), 0);
 
-    for e in entries {
-        let Some(parts) = sanitize_rel_parts(&e.name) else {
-            continue;
-        };
+    let mut name_arena: Vec<u16> = Vec::with_capacity(entries.len().saturating_mul(24));
+    let mut tasks: Vec<TurboTask> = Vec::with_capacity(entries.len());
+    let mut total_uncomp: u64 = 0;
+
+    // 1-slot cache avoids HashMap lookups & PathBuf clones when adjacent entries share a directory
+    let mut last_raw_parent = String::new();
+    let mut last_dir_idx: u32 = 0;
+    let mut has_last_parent = false;
+
+    let ensure_dir_chain = |parts: &[&str],
+                                dir_paths: &mut Vec<PathBuf>,
+                                dir_map: &mut std::collections::HashMap<String, u32>|
+     -> u32 {
+        let mut cur_key = String::new();
+        let mut cur_idx = 0u32;
+        for part in parts {
+            if !cur_key.is_empty() {
+                cur_key.push('\\');
+            }
+            cur_key.push_str(part);
+            if let Some(&existing) = dir_map.get(&cur_key) {
+                cur_idx = existing;
+            } else {
+                let mut next_path = dir_paths[cur_idx as usize].clone();
+                next_path.push(part);
+                let new_idx = dir_paths.len() as u32;
+                dir_paths.push(next_path);
+                dir_map.insert(cur_key.clone(), new_idx);
+                cur_idx = new_idx;
+            }
+        }
+        cur_idx
+    };
+
+    for e in &entries {
         if e.is_dir {
-            let mut cur = root_out.clone();
-            for p in &parts {
-                cur.push(p);
-                dirs_set.insert(cur.clone());
+            if let Some(parts) = sanitize_rel_parts(&e.name) {
+                let _ = ensure_dir_chain(&parts, &mut dir_paths, &mut dir_map);
             }
             continue;
         }
-        if parts.len() > 1 {
-            let mut cur = root_out.clone();
-            for p in &parts[..parts.len() - 1] {
-                cur.push(p);
-                dirs_set.insert(cur.clone());
+
+        // Fast path: reuse validated parent dir when raw parent prefix matches previous entry
+        let (dir_idx, leaf): (u32, &str) = if has_last_parent {
+            let trimmed = e.name.trim_start_matches(['/', '\\']);
+            match trimmed.rfind(['/', '\\']) {
+                Some(sep) if &trimmed[..sep] == last_raw_parent.as_str() => {
+                    let cand = &trimmed[sep + 1..];
+                    if !cand.is_empty() && cand != "." && cand != ".." && !cand.contains(':') {
+                        (last_dir_idx, cand)
+                    } else {
+                        let Some(parts) = sanitize_rel_parts(&e.name) else {
+                            continue;
+                        };
+                        let d_idx = ensure_dir_chain(&parts[..parts.len() - 1], &mut dir_paths, &mut dir_map);
+                        (d_idx, *parts.last().unwrap())
+                    }
+                }
+                None if last_raw_parent.is_empty() => {
+                    if !trimmed.is_empty() && trimmed != "." && trimmed != ".." && !trimmed.contains(':') {
+                        (0, trimmed)
+                    } else {
+                        continue;
+                    }
+                }
+                _ => {
+                    let Some(parts) = sanitize_rel_parts(&e.name) else {
+                        continue;
+                    };
+                    let d_idx = ensure_dir_chain(&parts[..parts.len() - 1], &mut dir_paths, &mut dir_map);
+                    last_raw_parent.clear();
+                    if let Some(sep) = trimmed.rfind(['/', '\\']) {
+                        last_raw_parent.push_str(&trimmed[..sep]);
+                    }
+                    last_dir_idx = d_idx;
+                    (d_idx, *parts.last().unwrap())
+                }
             }
-        }
+        } else {
+            let Some(parts) = sanitize_rel_parts(&e.name) else {
+                continue;
+            };
+            let d_idx = ensure_dir_chain(&parts[..parts.len() - 1], &mut dir_paths, &mut dir_map);
+            let trimmed = e.name.trim_start_matches(['/', '\\']);
+            last_raw_parent.clear();
+            if let Some(sep) = trimmed.rfind(['/', '\\']) {
+                last_raw_parent.push_str(&trimmed[..sep]);
+            }
+            last_dir_idx = d_idx;
+            has_last_parent = true;
+            (d_idx, *parts.last().unwrap())
+        };
 
         let lh_off = e.local_offset as usize;
         if lh_off + 30 > raw.len() || rd_u32(raw, lh_off) != LOCAL_HEADER_SIG {
             continue;
         }
-        let name_len = rd_u16(raw, lh_off + 26) as usize;
+        let name_len_hdr = rd_u16(raw, lh_off + 26) as usize;
         let extra_len = rd_u16(raw, lh_off + 28) as usize;
-        let comp_start = lh_off + 30 + name_len + extra_len;
+        let comp_start = lh_off + 30 + name_len_hdr + extra_len;
         let comp_len = e.comp_size as usize;
         if comp_start.saturating_add(comp_len) > raw.len() {
             continue;
         }
 
-        let mut rel_utf16 = Vec::with_capacity(e.name.len() + 2);
-        for (i, part) in parts.iter().enumerate() {
-            if i > 0 {
-                rel_utf16.push(b'\\' as u16);
-            }
-            rel_utf16.extend(part.encode_utf16());
-        }
-        rel_utf16.push(0);
+        let name_off = name_arena.len() as u32;
+        name_arena.extend(leaf.encode_utf16());
+        let name_len = (name_arena.len() - name_off as usize).min(u16::MAX as usize) as u16;
 
+        total_uncomp = total_uncomp.saturating_add(e.uncomp_size);
         tasks.push(TurboTask {
             method: e.method,
+            name_len,
+            dir_idx,
+            name_off,
             comp_start,
             comp_len,
             uncomp_size: e.uncomp_size,
-            rel_utf16,
         });
     }
 
-    // Create directories shallowest-first so single CreateDirectoryW calls succeed immediately
-    let mut dirs_vec: Vec<PathBuf> = dirs_set.into_iter().collect();
-    dirs_vec.sort_unstable_by_key(|p| p.as_os_str().len());
-    for d in &dirs_vec {
+    // Ancestors are always inserted before children, so 1..len is already shallowest-first
+    for d in &dir_paths[1..] {
         create_dir_win32(d);
     }
+
+    let dir_handles: Vec<nt_extract::DirHandle> = dir_paths
+        .iter()
+        .take(MAX_CACHED_DIR_HANDLES)
+        .map(|d| nt_extract::DirHandle::open(d))
+        .collect();
+
+    // Only build extended UTF-16 prefixes for fallback directories (if any handle failed or >512 dirs)
+    let needs_fallback = dir_paths.len() > MAX_CACHED_DIR_HANDLES
+        || dir_handles.iter().any(|h| h.ptr().is_null());
+    let dir_prefixes: Vec<Vec<u16>> = if needs_fallback {
+        dir_paths
+            .iter()
+            .map(|d| {
+                let mut p = to_extended_prefix(d);
+                p.push(b'\\' as u16);
+                p
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     progress
         .files_total
         .store(tasks.len() as u64, Ordering::Release);
 
-    let threads = if tasks.is_empty() {
-        1
-    } else {
-        std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(8)
-            .clamp(4, 16)
-            .min(tasks.len())
-    };
-
-    let mut root_prefix = to_extended_prefix(&root_out);
-    root_prefix.push(b'\\' as u16);
+    let avg_uncomp = total_uncomp / (tasks.len() as u64).max(1);
+    let threads = extract_worker_thread_count(tasks.len(), dir_paths.len(), avg_uncomp);
+    let batch_size: usize = if tasks.len() >= 512 { 32 } else { 1 };
 
     let err_count = AtomicUsize::new(0);
     let first_err = Mutex::new(None::<String>);
@@ -1073,7 +1376,9 @@ fn extract_zip_turbo(
         let next_idx = AtomicUsize::new(0);
         let next_ref = &next_idx;
         let tasks_ref = tasks.as_slice();
-        let prefix_ref = root_prefix.as_slice();
+        let arena_ref = name_arena.as_slice();
+        let handles_ref = dir_handles.as_slice();
+        let prefixes_ref = dir_prefixes.as_slice();
         let prog_ref = progress.as_ref();
         let err_ref = &err_count;
         let first_err_ref = &first_err;
@@ -1081,45 +1386,79 @@ fn extract_zip_turbo(
         std::thread::scope(|s| {
             for _ in 0..threads {
                 s.spawn(move || {
-                    let mut path_buf: Vec<u16> = Vec::with_capacity(prefix_ref.len() + 260);
-                    path_buf.extend_from_slice(prefix_ref);
-                    let base_len = prefix_ref.len();
-
+                    let mut fallback_path: Vec<u16> = Vec::new();
                     loop {
                         if prog_ref.cancel.load(Ordering::Relaxed) {
                             break;
                         }
-                        let idx = next_ref.fetch_add(1, Ordering::Relaxed);
-                        if idx >= tasks_ref.len() {
+                        let start = next_ref.fetch_add(batch_size, Ordering::Relaxed);
+                        if start >= tasks_ref.len() {
                             break;
                         }
-                        let t = &tasks_ref[idx];
-                        path_buf.truncate(base_len);
-                        path_buf.extend_from_slice(&t.rel_utf16);
+                        let end = (start + batch_size).min(tasks_ref.len());
+                        let mut local_files = 0u64;
+                        let mut local_bytes = 0u64;
 
-                        let comp = &raw[t.comp_start..t.comp_start + t.comp_len];
-                        let write_res = if t.method == 0 {
-                            write_file_win32_wide(&path_buf, comp).map(|()| comp.len() as u64)
-                        } else {
-                            inflate_zune(comp, t.uncomp_size).and_then(|decoded| {
-                                let len = decoded.len() as u64;
-                                write_file_win32_wide(&path_buf, &decoded).map(|()| len)
-                            })
-                        };
-
-                        match write_res {
-                            Ok(written) => {
-                                prog_ref.bytes_done.fetch_add(written, Ordering::Relaxed);
+                        for t in &tasks_ref[start..end] {
+                            if prog_ref.cancel.load(Ordering::Relaxed) {
+                                break;
                             }
-                            Err(e) => {
-                                err_ref.fetch_add(1, Ordering::Relaxed);
-                                let mut g = first_err_ref.lock().unwrap();
-                                if g.is_none() {
-                                    *g = Some(e);
+                            let off = t.name_off as usize;
+                            let leaf = &arena_ref[off..off + t.name_len as usize];
+                            let d_idx = t.dir_idx as usize;
+                            let dir_h = handles_ref
+                                .get(d_idx)
+                                .map_or(std::ptr::null_mut(), |h| h.ptr());
+
+                            let comp = &raw[t.comp_start..t.comp_start + t.comp_len];
+                            let write_res = if t.method == 0 {
+                                if !dir_h.is_null() {
+                                    nt_extract::write_file_relative_nt(dir_h, leaf, comp)
+                                        .map(|()| comp.len() as u64)
+                                } else {
+                                    fallback_path.clear();
+                                    fallback_path.extend_from_slice(&prefixes_ref[d_idx]);
+                                    fallback_path.extend_from_slice(leaf);
+                                    fallback_path.push(0);
+                                    write_file_win32_wide(&fallback_path, comp)
+                                        .map(|()| comp.len() as u64)
+                                }
+                            } else {
+                                inflate_zune(comp, t.uncomp_size).and_then(|decoded| {
+                                    let len = decoded.len() as u64;
+                                    if !dir_h.is_null() {
+                                        nt_extract::write_file_relative_nt(dir_h, leaf, &decoded)
+                                            .map(|()| len)
+                                    } else {
+                                        fallback_path.clear();
+                                        fallback_path.extend_from_slice(&prefixes_ref[d_idx]);
+                                        fallback_path.extend_from_slice(leaf);
+                                        fallback_path.push(0);
+                                        write_file_win32_wide(&fallback_path, &decoded)
+                                            .map(|()| len)
+                                    }
+                                })
+                            };
+
+                            match write_res {
+                                Ok(written) => local_bytes += written,
+                                Err(e) => {
+                                    err_ref.fetch_add(1, Ordering::Relaxed);
+                                    let mut g = first_err_ref.lock().unwrap();
+                                    if g.is_none() {
+                                        *g = Some(e);
+                                    }
                                 }
                             }
+                            local_files += 1;
                         }
-                        prog_ref.files_done.fetch_add(1, Ordering::Relaxed);
+
+                        if local_bytes > 0 {
+                            prog_ref.bytes_done.fetch_add(local_bytes, Ordering::Relaxed);
+                        }
+                        if local_files > 0 {
+                            prog_ref.files_done.fetch_add(local_files, Ordering::Relaxed);
+                        }
                     }
                 });
             }
@@ -1147,7 +1486,6 @@ fn extract_zip_turbo(
         select_after: Some(stem),
     }
 }
-
 // --- Universal Parallel rarchive Sink (RAR 1.5-5, 7z, Encrypted / Exotic ZIP) ---
 
 struct Win32ArchiveSink {
