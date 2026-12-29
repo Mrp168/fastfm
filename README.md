@@ -142,7 +142,7 @@ numbers yourself with `--diag` and `--bench`.
 - Instant folder sizes via MFT index (lazy per drive, scoped cache)
 - Archives as folders (zip and multipart), Quick Look-style preview
 - Pinned Quick Access folders (persisted, reorderable) and Open in Terminal (`Alt+T`) *(next release)*
-- Also in the next release (not in the v0.1.1 download): faster large-folder and archive browsing, MSI desktop shortcut with same-version upgrade and optional auto-launch, the default-open-verb shell fix, and PE version sync
+- Also in the next release (not in the v0.1.1 download): faster large-folder and archive browsing, MSI desktop shortcut with same-version upgrade and optional auto-launch, the default-open-verb shell fix, PE version sync, Recycle Bin Original Location column (sortable/resizable), live multi-drive watcher, and scrollable sidebar
 - Built-in Recycle Bin: browse, restore selected/all, empty with live total size, delete permanently, safe double-click preview/open for recycled files and folders
 - Undo/redo, batch rename
 - Explorer context-menu integration (`--install-shell` / `--uninstall-shell`)
