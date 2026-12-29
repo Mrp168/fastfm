@@ -4,7 +4,9 @@
 | --- | --- |
 | `Ctrl+K` | Search |
 | `Alt+P` | Quick Preview |
-| `Alt+T` | Open in Terminal (current folder, next release) |
+| `Alt+T` | Open in Terminal (current folder) |
+| `Ctrl+Shift+T` | Reopen closed tab |
+| `Ctrl+Shift+P` | Cycle theme |
 | `F3` or `Ctrl+\` | Split view |
 | `Tab` | Switch pane (split view) |
 | `F7` | Copy to other pane |
