@@ -654,7 +654,9 @@ const NT_FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
 const NT_FILE_OPEN: u32 = 1;
 const NT_FILE_OVERWRITE_IF: u32 = 5;
 const NT_OPEN_SRC_OPTS: u32 = 0x0000_0064; // SYNCHRONOUS_IO_NONALERT | NON_DIRECTORY_FILE | SEQUENTIAL_ONLY
-const NT_OPEN_DST_OPTS: u32 = 0x0000_0060; // SYNCHRONOUS_IO_NONALERT | NON_DIRECTORY_FILE
+const NT_OPEN_DST_OPTS: u32 = 0x0000_0064; // SYNCHRONOUS_IO_NONALERT | NON_DIRECTORY_FILE | SEQUENTIAL_ONLY
+const NT_STATUS_END_OF_FILE: i32 = 0xC000_0011u32 as i32;
+const NT_FILE_BASIC_INFORMATION_CLASS: u32 = 4;
 const MAX_CACHED_DIR_HANDLES: usize = 512;
 
 #[repr(C)]
@@ -680,6 +682,16 @@ struct NtIoStatusBlock {
     information: usize,
 }
 
+#[repr(C)]
+struct NtFileBasicInformation {
+    creation_time: i64,
+    last_access_time: i64,
+    last_write_time: i64,
+    change_time: i64,
+    file_attributes: u32,
+    _pad: u32,
+}
+
 #[link(name = "ntdll")]
 #[allow(non_snake_case)]
 extern "system" {
@@ -696,6 +708,36 @@ extern "system" {
         EaBuffer: *const c_void,
         EaLength: u32,
     ) -> i32;
+    fn NtReadFile(
+        FileHandle: *mut c_void,
+        Event: *mut c_void,
+        ApcRoutine: *const c_void,
+        ApcContext: *const c_void,
+        IoStatusBlock: *mut NtIoStatusBlock,
+        Buffer: *mut c_void,
+        Length: u32,
+        ByteOffset: *const i64,
+        Key: *const u32,
+    ) -> i32;
+    fn NtWriteFile(
+        FileHandle: *mut c_void,
+        Event: *mut c_void,
+        ApcRoutine: *const c_void,
+        ApcContext: *const c_void,
+        IoStatusBlock: *mut NtIoStatusBlock,
+        Buffer: *const c_void,
+        Length: u32,
+        ByteOffset: *const i64,
+        Key: *const u32,
+    ) -> i32;
+    fn NtSetInformationFile(
+        FileHandle: *mut c_void,
+        IoStatusBlock: *mut NtIoStatusBlock,
+        FileInformation: *const c_void,
+        Length: u32,
+        FileInformationClass: u32,
+    ) -> i32;
+    fn NtClose(Handle: *mut c_void) -> i32;
 }
 
 struct DirHandlePair {
@@ -961,7 +1003,7 @@ fn copy_worker_thread_count(file_count: usize, dir_count: usize, avg_bytes: u64)
         .map(|n| n.get())
         .unwrap_or(4);
     let cap = if avg_bytes < 64 * 1024 {
-        if dir_count <= 2 { 2 } else { 4 }
+        if dir_count <= 2 { 4 } else { 6 }
     } else if avg_bytes < 4 * 1024 * 1024 {
         8
     } else {
@@ -1807,7 +1849,7 @@ fn copy_file_relative_nt(
         let mut iosb = NtIoStatusBlock { status: 0, information: 0 };
 
         // Mode: NtSkipZero ? skip opening/reading source for 0-byte files
-        if mode == CopyBenchMode::NtSkipZero && expected_size == 0 {
+        if expected_size == 0 {
             let mut h_dst: *mut c_void = std::ptr::null_mut();
             let st_dst = NtCreateFile(
                 &mut h_dst,
@@ -1826,11 +1868,24 @@ fn copy_file_relative_nt(
                 let n = String::from_utf16_lossy(name);
                 return Err(format!("Create {n} failed (NTSTATUS 0x{:08X})", st_dst as u32));
             }
-            if mtime_i64 > 0 {
-                let ft: FileTime = std::mem::transmute(mtime_i64);
-                SetFileTime(h_dst, &ft, &ft, &ft);
+            if mode != CopyBenchMode::NtNoTime && mtime_i64 > 0 {
+                let fbi = NtFileBasicInformation {
+                    creation_time: mtime_i64,
+                    last_access_time: mtime_i64,
+                    last_write_time: mtime_i64,
+                    change_time: 0,
+                    file_attributes: 0,
+                    _pad: 0,
+                };
+                let _ = NtSetInformationFile(
+                    h_dst,
+                    &mut iosb,
+                    &fbi as *const NtFileBasicInformation as *const c_void,
+                    std::mem::size_of::<NtFileBasicInformation>() as u32,
+                    NT_FILE_BASIC_INFORMATION_CLASS,
+                );
             }
-            CloseHandle(h_dst);
+            NtClose(h_dst);
             return Ok(());
         }
 
@@ -1870,7 +1925,7 @@ fn copy_file_relative_nt(
             0,
         );
         if st_dst < 0 || h_dst.is_null() {
-            CloseHandle(h_src);
+            NtClose(h_src);
             let n = String::from_utf16_lossy(name);
             return Err(format!("Create {n} failed (NTSTATUS 0x{:08X})", st_dst as u32));
         }
@@ -1880,43 +1935,53 @@ fn copy_file_relative_nt(
             if progress.cancel.load(Ordering::Acquire) {
                 break;
             }
-            let mut n_read: u32 = 0;
-            let ok = ReadFile(
+            let st_r = NtReadFile(
                 h_src,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                std::ptr::null(),
+                &mut iosb,
                 buf.as_mut_ptr() as *mut c_void,
                 buf.len() as u32,
-                &mut n_read,
-                std::ptr::null_mut(),
+                std::ptr::null(),
+                std::ptr::null(),
             );
-            if ok == 0 {
-                result = Err(format!("Read error (Win32 {})", GetLastError()));
+            if st_r == NT_STATUS_END_OF_FILE {
                 break;
             }
+            if st_r < 0 {
+                result = Err(format!("Read error (NTSTATUS 0x{:08X})", st_r as u32));
+                break;
+            }
+            let n_read = iosb.information;
             if n_read == 0 {
                 break;
             }
 
             let mut written_total: usize = 0;
-            while written_total < n_read as usize {
-                let mut n_written: u32 = 0;
-                let w_ok = WriteFile(
+            while written_total < n_read {
+                let st_w = NtWriteFile(
                     h_dst,
-                    buf.as_ptr().add(written_total) as *const c_void,
-                    n_read - written_total as u32,
-                    &mut n_written,
                     std::ptr::null_mut(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    &mut iosb,
+                    buf.as_ptr().add(written_total) as *const c_void,
+                    (n_read - written_total) as u32,
+                    std::ptr::null(),
+                    std::ptr::null(),
                 );
-                if w_ok == 0 || n_written == 0 {
-                    result = Err(format!("Write error (Win32 {})", GetLastError()));
+                if st_w < 0 || iosb.information == 0 {
+                    result = Err(format!("Write error (NTSTATUS 0x{:08X})", st_w as u32));
                     break;
                 }
-                written_total += n_written as usize;
+                written_total += iosb.information;
             }
             if result.is_err() {
                 break;
             }
 
-            if (n_read as usize) < buf.len() {
+            if n_read < buf.len() {
                 *local_bytes += n_read as u64;
                 break;
             } else {
@@ -1925,11 +1990,24 @@ fn copy_file_relative_nt(
         }
 
         if result.is_ok() && mode != CopyBenchMode::NtNoTime && mtime_i64 > 0 {
-            let ft: FileTime = std::mem::transmute(mtime_i64);
-            SetFileTime(h_dst, &ft, &ft, &ft);
+            let fbi = NtFileBasicInformation {
+                creation_time: mtime_i64,
+                last_access_time: mtime_i64,
+                last_write_time: mtime_i64,
+                change_time: 0,
+                file_attributes: 0,
+                _pad: 0,
+            };
+            let _ = NtSetInformationFile(
+                h_dst,
+                &mut iosb,
+                &fbi as *const NtFileBasicInformation as *const c_void,
+                std::mem::size_of::<NtFileBasicInformation>() as u32,
+                NT_FILE_BASIC_INFORMATION_CLASS,
+            );
         }
-        CloseHandle(h_dst);
-        CloseHandle(h_src);
+        NtClose(h_dst);
+        NtClose(h_src);
         result
     }
 }
