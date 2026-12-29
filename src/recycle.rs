@@ -74,6 +74,7 @@ pub struct RecycleItemMeta {
     pub info_path: PathBuf,
     pub data_path: PathBuf,
     pub original_path: PathBuf,
+    pub original_dir_utf16: Vec<u16>,
     pub display_name: String,
     #[allow(dead_code)]
     pub size: u64,
@@ -228,6 +229,11 @@ fn scan_sid_dir(
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| original_path.to_string_lossy().into_owned());
 
+        let original_dir_utf16: Vec<u16> = original_path
+            .parent()
+            .map(|p| p.to_string_lossy().encode_utf16().collect())
+            .unwrap_or_default();
+
         let name_u16: Vec<u16> = display_name.encode_utf16().collect();
         // Never set FILE_ATTRIBUTE_HIDDEN here so listing indices always match metas 1:1
         let attrs = if is_dir { FILE_ATTRIBUTE_DIRECTORY } else { 0 };
@@ -236,6 +242,7 @@ fn scan_sid_dir(
             info_path,
             data_path,
             original_path,
+            original_dir_utf16,
             display_name,
             size,
             deleted_ft,
@@ -244,12 +251,10 @@ fn scan_sid_dir(
     }
 }
 
-pub fn scan_recycle_bin(listing: &mut DirListing) -> Result<(Vec<RecycleItemMeta>, u64), String> {
-    listing.clear();
+/// Returns all accessible `<Drive>:\$Recycle.Bin\<SID>` directories for scanning and live watching.
+pub fn recycle_bin_watch_dirs() -> Vec<PathBuf> {
     let sid = current_user_sid_string();
-    let mut metas = Vec::new();
-    let mut scanned = 0u64;
-
+    let mut dirs = Vec::new();
     let mask = unsafe { GetLogicalDrives() };
     for i in 0..26u32 {
         if (mask & (1 << i)) == 0 {
@@ -267,16 +272,27 @@ pub fn scan_recycle_bin(listing: &mut DirListing) -> Result<(Vec<RecycleItemMeta
         if let Some(ref user_sid) = sid {
             let sid_dir = bin_root.join(user_sid);
             if sid_dir.is_dir() {
-                scan_sid_dir(&sid_dir, listing, &mut metas, &mut scanned);
+                dirs.push(sid_dir);
             }
         } else if let Ok(rd) = fs::read_dir(&bin_root) {
             for sub in rd.flatten() {
                 let p = sub.path();
                 if p.is_dir() {
-                    scan_sid_dir(&p, listing, &mut metas, &mut scanned);
+                    dirs.push(p);
                 }
             }
         }
+    }
+    dirs
+}
+
+pub fn scan_recycle_bin(listing: &mut DirListing) -> Result<(Vec<RecycleItemMeta>, u64), String> {
+    listing.clear();
+    let mut metas = Vec::new();
+    let mut scanned = 0u64;
+
+    for sid_dir in recycle_bin_watch_dirs() {
+        scan_sid_dir(&sid_dir, listing, &mut metas, &mut scanned);
     }
 
     Ok((metas, scanned))
@@ -425,6 +441,154 @@ pub fn empty_recycle_bin(hwnd: *mut c_void) -> Result<bool, String> {
         Ok(false)
     } else {
         Err(format!("Empty Recycle Bin failed (HRESULT 0x{:08X})", hr as u32))
+    }
+}
+
+pub fn run_recycle_self_test() -> (bool, String) {
+    // 1. Validate $I v1 and v2 binary metadata parsing + path detection
+    let sample_path = r"C:\Users\fastfm_test\Docs\report.pdf";
+    let path_w: Vec<u16> = sample_path.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut v1 = Vec::new();
+    v1.extend_from_slice(&1u64.to_le_bytes());
+    v1.extend_from_slice(&1024u64.to_le_bytes());
+    v1.extend_from_slice(&133_000_000_000_000_000i64.to_le_bytes());
+    for c in &path_w {
+        v1.extend_from_slice(&c.to_le_bytes());
+    }
+    let mut v2 = Vec::new();
+    v2.extend_from_slice(&2u64.to_le_bytes());
+    v2.extend_from_slice(&2048u64.to_le_bytes());
+    v2.extend_from_slice(&133_500_000_000_000_000i64.to_le_bytes());
+    v2.extend_from_slice(&(path_w.len() as u32).to_le_bytes());
+    for c in &path_w {
+        v2.extend_from_slice(&c.to_le_bytes());
+    }
+    if parse_info_bytes(&v1).map(|(s, _, p)| (s, p)) != Some((1024, PathBuf::from(sample_path))) {
+        return (false, "$I v1 parse mismatch".into());
+    }
+    if parse_info_bytes(&v2).map(|(s, _, p)| (s, p)) != Some((2048, PathBuf::from(sample_path))) {
+        return (false, "$I v2 parse mismatch".into());
+    }
+    if !is_recycle_bin_str(RECYCLE_BIN_PATH)
+        || !is_recycle_bin_str("::{645FF040-5081-101B-9F08-00AA002F954E}")
+        || is_recycle_bin_str(r"C:\Windows")
+    {
+        return (false, "recycle path detection failed".into());
+    }
+
+    // 2. Sandbox end-to-end test: scan_sid_dir, Original Location UTF-16, restore, permanent delete
+    let tmp_root = std::env::temp_dir().join(format!("fastfm_t18_recycle_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp_root);
+    let sid_dir = tmp_root.join("sid");
+    let orig_dir = tmp_root.join("orig");
+    if let Err(e) = fs::create_dir_all(&sid_dir).and_then(|_| fs::create_dir_all(&orig_dir)) {
+        return (false, format!("setup temp dir failed: {e}"));
+    }
+
+    let make_v2 = |orig_p: &Path, sz: u64, ft: i64| -> Vec<u8> {
+        let w: Vec<u16> = orig_p
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut out = Vec::with_capacity(28 + w.len() * 2);
+        out.extend_from_slice(&2u64.to_le_bytes());
+        out.extend_from_slice(&sz.to_le_bytes());
+        out.extend_from_slice(&ft.to_le_bytes());
+        out.extend_from_slice(&(w.len() as u32).to_le_bytes());
+        for c in w {
+            out.extend_from_slice(&c.to_le_bytes());
+        }
+        out
+    };
+
+    let restore_target = orig_dir.join("restored_doc.txt");
+    let purge_target = orig_dir.join("purged_doc.txt");
+    let payload = b"fastfm-recycle-v2-check";
+
+    let write_res = fs::write(sid_dir.join("$RTEST01.txt"), payload)
+        .and_then(|_| {
+            fs::write(
+                sid_dir.join("$ITEST01.txt"),
+                make_v2(&restore_target, payload.len() as u64, 133_600_000_000_000_000),
+            )
+        })
+        .and_then(|_| fs::write(sid_dir.join("$RTEST02.txt"), b"purge-me"))
+        .and_then(|_| {
+            fs::write(
+                sid_dir.join("$ITEST02.txt"),
+                make_v2(&purge_target, 8, 133_600_000_010_000_000),
+            )
+        });
+    if let Err(e) = write_res {
+        let _ = fs::remove_dir_all(&tmp_root);
+        return (false, format!("write mock $I/$R failed: {e}"));
+    }
+
+    let mut listing = DirListing::with_capacity(64);
+    let mut metas = Vec::new();
+    let mut scanned = 0u64;
+    scan_sid_dir(&sid_dir, &mut listing, &mut metas, &mut scanned);
+
+    let orig_dir_expected = orig_dir.to_string_lossy().into_owned();
+    let mut err_msg: Option<String> = None;
+    if listing.len() != 2 || metas.len() != 2 {
+        err_msg = Some(format!("expected 2 mock items, got listing={} metas={}", listing.len(), metas.len()));
+    } else if metas
+        .iter()
+        .any(|m| String::from_utf16_lossy(&m.original_dir_utf16) != orig_dir_expected)
+    {
+        err_msg = Some("original_dir_utf16 mismatch".into());
+    } else {
+        let m_restore = metas.iter().find(|m| m.display_name == "restored_doc.txt").cloned();
+        let m_purge = metas.iter().find(|m| m.display_name == "purged_doc.txt").cloned();
+        match (m_restore, m_purge) {
+            (Some(mr), Some(mp)) => {
+                let (r_ok, r_err, r_msg) = restore_items(&[mr]);
+                let restored_bytes = fs::read(&restore_target).ok();
+                let (d_ok, d_err, d_msg) = delete_items_permanently(&[mp]);
+                if r_ok != 1 || r_err != 0 || restored_bytes.as_deref() != Some(payload.as_slice()) {
+                    err_msg = Some(format!("restore failed: ok={r_ok} err={r_err} msg={r_msg:?}"));
+                } else if sid_dir.join("$ITEST01.txt").exists() || sid_dir.join("$RTEST01.txt").exists() {
+                    err_msg = Some("restored $I/$R files still exist".into());
+                } else if d_ok != 1 || d_err != 0 || sid_dir.join("$ITEST02.txt").exists() || sid_dir.join("$RTEST02.txt").exists() {
+                    err_msg = Some(format!("permanent delete failed: ok={d_ok} err={d_err} msg={d_msg:?}"));
+                }
+            }
+            _ => err_msg = Some("missing expected mock recycle entries".into()),
+        }
+    }
+    let _ = fs::remove_dir_all(&tmp_root);
+    if let Some(msg) = err_msg {
+        return (false, msg);
+    }
+
+    // 3. Live multi-drive Recycle Bin scan & watch directory discovery
+    let watch_dirs = recycle_bin_watch_dirs();
+    let mut live_listing = DirListing::with_capacity(64);
+    match scan_recycle_bin(&mut live_listing) {
+        Ok((live_metas, _)) => {
+            if live_listing.len() != live_metas.len() {
+                (
+                    false,
+                    format!(
+                        "live listing/meta mismatch ({} vs {})",
+                        live_listing.len(),
+                        live_metas.len()
+                    ),
+                )
+            } else {
+                (
+                    true,
+                    format!(
+                        "$I v1/v2 + orig_dir + restore/purge ok | live: {} items across {} watch dirs",
+                        live_metas.len(),
+                        watch_dirs.len()
+                    ),
+                )
+            }
+        }
+        Err(e) => (false, format!("live scan failed: {e}")),
     }
 }
 

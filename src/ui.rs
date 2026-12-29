@@ -77,8 +77,10 @@ const DT_RIGHT: u32 = 0x0000_0002;
 const DT_VCENTER: u32 = 0x0000_0004;
 const DT_SINGLELINE: u32 = 0x0000_0020;
 const DT_NOPREFIX: u32 = 0x0000_0800;
+const DT_PATH_ELLIPSIS: u32 = 0x0000_4000;
 const DT_END_ELLIPSIS: u32 = 0x0000_8000;
 const DT_BASE: u32 = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS;
+const DT_PATH_BASE: u32 = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_PATH_ELLIPSIS;
 
 // Layout constants (DIPs)
 unsafe fn apply_dwm_theme(hwnd: HWND, cfg: &AppConfig) {
@@ -261,6 +263,53 @@ fn pane_columns(p_left: f32, p_right: f32, name_w: f32, size_w: f32, date_w: f32
     let date_left = size_left + actual_size_w;
     let table_right = date_left + actual_date_w;
     (show_date, size_left, date_left, table_right)
+}
+
+/// Extended column layout: appends a dedicated "Original Location" column in Recycle Bin view.
+/// Returns `(show_date, size_left, date_left, date_right, orig_col, table_right)`.
+#[inline]
+fn pane_columns_ext(
+    p_left: f32,
+    p_right: f32,
+    name_w: f32,
+    size_w: f32,
+    date_w: f32,
+    is_recycle: bool,
+) -> (bool, f32, f32, f32, Option<(f32, f32)>, f32) {
+    if !is_recycle {
+        let (show_date, size_left, date_left, table_right) =
+            pane_columns(p_left, p_right, name_w, size_w, date_w);
+        return (show_date, size_left, date_left, table_right, None, table_right);
+    }
+    let pane_inner_right = (p_right - SCROLLBAR_W - 6.0).max(p_left + 120.0);
+    let avail = (pane_inner_right - p_left).max(120.0);
+    let show_date = avail >= 340.0;
+    let actual_date_w = if show_date {
+        date_w.min((avail - 160.0).max(80.0))
+    } else {
+        0.0
+    };
+    let actual_size_w = size_w.min((avail - actual_date_w - 90.0).max(60.0));
+    if show_date && avail >= 500.0 {
+        let orig_w = ((avail - actual_size_w - actual_date_w) * 0.42).clamp(140.0, 380.0);
+        let max_name_w = (avail - actual_size_w - actual_date_w - orig_w).max(110.0);
+        let actual_name_w = name_w.clamp(110.0, max_name_w);
+        let size_left = p_left + actual_name_w;
+        let date_left = size_left + actual_size_w;
+        let date_right = date_left + actual_date_w;
+        let orig_right = (date_right + orig_w).min(pane_inner_right);
+        return (
+            true,
+            size_left,
+            date_left,
+            date_right,
+            Some((date_right, orig_right)),
+            orig_right,
+        );
+    }
+    let (show_date, size_left, date_left, table_right) =
+        pane_columns(p_left, p_right, name_w, size_w, date_w);
+    (show_date, size_left, date_left, table_right, None, table_right)
 }
 
 #[inline]
@@ -2220,12 +2269,13 @@ impl AppState {
         }
 
         let (p_left, p_right) = self.pane_bounds_dip(pane_right);
-        let (_, _, _, table_right) = pane_columns(
+        let (_, _, _, _, _, table_right) = pane_columns_ext(
             p_left,
             p_right,
             self.col_name_w,
             self.col_size_w,
             self.col_date_w,
+            self.tab().is_recycle,
         );
         let cur_scroll = self.tab().scroll_px;
         let (start_x, start_y, cur_x, start_scroll, additive, base_bits, base_count) = {
@@ -2302,15 +2352,16 @@ impl AppState {
             } else {
                 (pl, pr)
             };
-            let (show_date, size_left, date_left, table_right) = pane_columns(
+            let (show_date, size_left, date_left, date_right, _, _) = pane_columns_ext(
                 p_left,
                 p_right,
                 self.col_name_w,
                 self.col_size_w,
                 self.col_date_w,
+                self.tab().is_recycle,
             );
-            if show_date && (x - table_right).abs() <= 6.5 {
-                return 6; // Modified / Free-space divider
+            if show_date && (x - date_right).abs() <= 6.5 {
+                return 6; // Modified / Date Deleted right divider
             }
             if show_date && (x - date_left).abs() <= 6.5 {
                 return 5; // Size / Modified divider
@@ -3000,11 +3051,7 @@ impl AppState {
             self.hovered_pane_right = false;
             self.mouse_in_right = false;
             self.focus = FocusMode::List;
-            let dir = self.tab().dir.clone();
-            let watch_dir = split_archive_path(&dir)
-                .and_then(|(z, _)| z.parent().map(|p| p.to_path_buf()))
-                .unwrap_or(dir);
-            self.watcher.watch(watch_dir);
+            self.watch_active_tab();
             self.status_flash = Some("Single-pane view".into());
             println!("[split] Closed right pane");
         } else {
@@ -3037,11 +3084,7 @@ impl AppState {
         }
         self.right_active = target;
         self.focus = FocusMode::List;
-        let dir = self.tab().dir.clone();
-        let watch_dir = split_archive_path(&dir)
-            .and_then(|(z, _)| z.parent().map(|p| p.to_path_buf()))
-            .unwrap_or(dir);
-        self.watcher.watch(watch_dir);
+        self.watch_active_tab();
         self.refresh_status_text();
         self.invalidate();
     }
@@ -3207,11 +3250,7 @@ impl AppState {
         self.hovered_row = None;
         self.status_flash = None;
         self.last_error = None;
-        let dir = self.tab().dir.clone();
-        let watch_dir = split_archive_path(&dir)
-            .and_then(|(z, _)| z.parent().map(|p| p.to_path_buf()))
-            .unwrap_or(dir);
-        self.watcher.watch(watch_dir);
+        self.watch_active_tab();
         self.clamp_scroll();
         self.refresh_status_text();
         self.invalidate();
@@ -3240,9 +3279,7 @@ impl AppState {
         }
         self.focus = FocusMode::List;
         self.hovered_row = None;
-        let dir = self.tab().dir.clone();
-        let watch_dir = split_archive_path(&dir).and_then(|(z, _)| z.parent().map(|p| p.to_path_buf())).unwrap_or(dir);
-        self.watcher.watch(watch_dir);
+        self.watch_active_tab();
         self.refresh_status_text();
         self.invalidate();
     }
@@ -3667,6 +3704,18 @@ impl AppState {
         self.navigate_internal(p, false, preserve_view, None);
     }
 
+    fn watch_active_tab(&self) {
+        let t = self.tab();
+        if t.is_recycle || crate::recycle::is_recycle_bin_path(&t.dir) {
+            self.watcher.watch_many(crate::recycle::recycle_bin_watch_dirs());
+        } else {
+            let watch_dir = split_archive_path(&t.dir)
+                .and_then(|(z, _)| z.parent().map(|p| p.to_path_buf()))
+                .unwrap_or_else(|| t.dir.clone());
+            self.watcher.watch(watch_dir);
+        }
+    }
+
     fn on_dir_changed_event(&mut self) {
         if self.ops.progress().is_active() || self.tab().pending_scan {
             return;
@@ -3688,11 +3737,13 @@ impl AppState {
         ) {
             return;
         }
-        let cur_dir = self.tab().dir.clone();
-        if cur_dir.parent().is_none() {
-            self.dir_sizes.invalidate_self_and_ancestors(&cur_dir);
-        } else {
-            self.dir_sizes.invalidate_scope(&cur_dir);
+        if !self.tab().is_recycle {
+            let cur_dir = self.tab().dir.clone();
+            if cur_dir.parent().is_none() {
+                self.dir_sizes.invalidate_self_and_ancestors(&cur_dir);
+            } else {
+                self.dir_sizes.invalidate_scope(&cur_dir);
+            }
         }
         self.refresh(true);
     }
@@ -3911,12 +3962,7 @@ impl AppState {
                     }
 
                     if is_active_slot {
-                        if !self.tab().is_recycle {
-                            let watch_dir = split_archive_path(&self.tab().dir)
-                                .and_then(|(z, _)| z.parent().map(|p| p.to_path_buf()))
-                                .unwrap_or_else(|| self.tab().dir.clone());
-                            self.watcher.watch(watch_dir);
-                        }
+                        self.watch_active_tab();
                         self.hovered_row = None;
                         self.last_error = None;
                         self.clamp_scroll();
@@ -6258,16 +6304,19 @@ unsafe fn draw_file_pane(
     let list_bot_px = s_px(list_bot, scale);
     let list_h = (list_bot - list_top).max(1.0);
 
-    let (show_date, size_left, date_left, content_right) = pane_columns(
+    let (show_date, size_left, date_left, date_right, orig_col, content_right) = pane_columns_ext(
         p_left,
         p_right,
         cur_name_col_w(),
         cur_size_col_w(),
         cur_date_col_w(),
+        tab.is_recycle,
     );
 
     let size_left_px = s_px(size_left, scale);
     let date_left_px = s_px(date_left, scale);
+    let date_right_px = s_px(date_right, scale);
+    let orig_col_px = orig_col.map(|(l, r)| (s_px(l, scale), s_px(r, scale)));
     let content_right_px = s_px(content_right, scale);
     let name_left_px = s_px(p_left + 34.0, scale);
 
@@ -6357,13 +6406,15 @@ unsafe fn draw_file_pane(
     }
     .encode_utf16()
     .collect();
+    let mod_label = if tab.is_recycle { "Date Deleted" } else { "Modified" };
     let h_mod: Vec<u16> = if tab.sort_key == SortKey::Modified {
-        format!("Modified{arrow}")
+        format!("{mod_label}{arrow}")
     } else {
-        "Modified".into()
+        mod_label.into()
     }
     .encode_utf16()
     .collect();
+    let h_orig: Vec<u16> = "Original Location".encode_utf16().collect();
 
     // Subtle tick at the right edge of the table to mark where the free-space gutter begins
     if content_right + 4.0 < p_right - SCROLLBAR_W - 6.0 {
@@ -6441,9 +6492,9 @@ unsafe fn draw_file_pane(
         let mod_prs = pressed_header == Some(SortKey::Modified);
         let mod_hov = hovered_header == Some(SortKey::Modified);
         if mod_prs {
-            draw_round_box(dc, date_left_px + hdr_pad_x, hy1, content_right_px - 1, hy2, hdr_r, gdi.br_select, gdi.pen_accent);
+            draw_round_box(dc, date_left_px + hdr_pad_x, hy1, date_right_px - hdr_pad_x, hy2, hdr_r, gdi.br_select, gdi.pen_accent);
         } else if mod_hov {
-            fill_round_rect(dc, date_left_px + hdr_pad_x, hy1, content_right_px - 1, hy2, hdr_r, gdi.br_hover);
+            fill_round_rect(dc, date_left_px + hdr_pad_x, hy1, date_right_px - hdr_pad_x, hy2, hdr_r, gdi.br_hover);
         }
         SetTextColor(
             dc,
@@ -6459,9 +6510,22 @@ unsafe fn draw_file_pane(
             &h_mod,
             date_left_px,
             hdr_top_px + mod_dy,
-            content_right_px - s_px(4.0, scale),
+            date_right_px - s_px(8.0, scale),
             list_top_px + mod_dy,
             DT_BASE | DT_RIGHT,
+        );
+    }
+    if let Some((orig_l_px, orig_r_px)) = orig_col_px {
+        SelectObject(dc, gdi.font_header);
+        SetTextColor(dc, gdi.colors.muted);
+        draw_text(
+            dc,
+            &h_orig,
+            orig_l_px + s_px(8.0, scale),
+            hdr_top_px,
+            orig_r_px - s_px(4.0, scale),
+            list_top_px,
+            DT_BASE | DT_LEFT,
         );
     }
     let div_y1 = hdr_top_px + s_px(5.0, scale);
@@ -6469,6 +6533,9 @@ unsafe fn draw_file_pane(
     fill_rect(dc, size_left_px, div_y1, size_left_px + 1, div_y2, gdi.br_border);
     if show_date {
         fill_rect(dc, date_left_px, div_y1, date_left_px + 1, div_y2, gdi.br_border);
+    }
+    if let Some((orig_l_px, _)) = orig_col_px {
+        fill_rect(dc, orig_l_px, div_y1, orig_l_px + 1, div_y2, gdi.br_border);
     }
     fill_rect(
         dc,
@@ -6666,10 +6733,26 @@ unsafe fn draw_file_pane(
                 &date_buf[..date_len],
                 date_left_px,
                 y1,
-                content_right_px - pad4,
+                date_right_px - pad8,
                 y2,
                 DT_BASE | DT_RIGHT,
             );
+        }
+
+        if let Some((orig_l_px, orig_r_px)) = orig_col_px {
+            if let Some(meta) = tab.recycle_meta.get(idx as usize) {
+                SelectObject(dc, gdi.font_ui);
+                SetTextColor(dc, gdi.colors.muted);
+                draw_text(
+                    dc,
+                    &meta.original_dir_utf16,
+                    orig_l_px + pad8,
+                    y1,
+                    orig_r_px - pad4,
+                    y2,
+                    DT_PATH_BASE | DT_LEFT,
+                );
+            }
         }
     }
 
@@ -7061,7 +7144,11 @@ pub fn run(initial_dir: &str) -> Result<()> {
         worker.set_hwnd(hwnd);
         let ops = FileOpsWorker::spawn(hwnd);
         let watcher = DirWatcher::spawn(hwnd);
-        watcher.watch(target_path.clone());
+        if crate::recycle::is_recycle_bin_path(&target_path) {
+            watcher.watch_many(crate::recycle::recycle_bin_watch_dirs());
+        } else {
+            watcher.watch(target_path.clone());
+        }
         let icons = IconCache::new(hwnd);
         let dir_sizes = DirSizeWorker::spawn(hwnd);
         let search = SearchEngine::spawn(hwnd);
@@ -7853,14 +7940,15 @@ unsafe fn handle_chrome_lbutton_down(
         state.status_flash = None;
         state.last_error = None;
         state.set_active_pane(clicked_right);
-        let (show_date, size_left, date_left, table_right) = pane_columns(
+        let (show_date, size_left, date_left, date_right, _, _) = pane_columns_ext(
             p_left,
             p_right,
             state.col_name_w,
             state.col_size_w,
             state.col_date_w,
+            state.tab().is_recycle,
         );
-        let clicked_col = if show_date && x >= date_left && x <= table_right + 4.0 {
+        let clicked_col = if show_date && x >= date_left && x <= date_right + 2.0 {
             Some(SortKey::Modified)
         } else if x >= size_left && x < date_left {
             Some(SortKey::Size)
@@ -8451,24 +8539,26 @@ unsafe extern "system" fn wndproc(
                     state.col_name_w = w;
                     LIVE_NAME_COL_W.store(w as i32, std::sync::atomic::Ordering::Relaxed);
                 } else if state.dragging_splitter == 5 {
-                    let (_, size_left, _, _) = pane_columns(
+                    let (_, size_left, _, _, _, _) = pane_columns_ext(
                         p_left,
                         p_right,
                         state.col_name_w,
                         state.col_size_w,
                         state.col_date_w,
+                        state.tab().is_recycle,
                     );
                     let max_size = ((pane_inner_right - size_left - if show_date { state.col_date_w } else { 0.0 }).max(64.0)).min(240.0);
                     let w = (x - size_left).clamp(64.0, max_size).round();
                     state.col_size_w = w;
                     LIVE_SIZE_COL_W.store(w as i32, std::sync::atomic::Ordering::Relaxed);
                 } else if state.dragging_splitter == 6 && show_date {
-                    let (_, _, date_left, _) = pane_columns(
+                    let (_, _, date_left, _, _, _) = pane_columns_ext(
                         p_left,
                         p_right,
                         state.col_name_w,
                         state.col_size_w,
                         state.col_date_w,
+                        state.tab().is_recycle,
                     );
                     let max_date = ((pane_inner_right - date_left).max(96.0)).min(260.0);
                     let w = (x - date_left).clamp(96.0, max_date).round();
@@ -8626,15 +8716,21 @@ unsafe extern "system" fn wndproc(
             let mut new_hdr_hov: Option<(bool, SortKey)> = None;
             let (new_row_hov, new_pane_r) = if let Some(is_r) = pane_opt {
                 let (hp_left, hp_right) = state.pane_bounds_dip(is_r);
-                let (show_date, size_left, date_left, table_right) = pane_columns(
+                let hp_is_rec = if is_r {
+                    state.right_tab.as_ref().map_or(false, |t| t.is_recycle)
+                } else {
+                    state.tab().is_recycle
+                };
+                let (show_date, size_left, date_left, date_right, _, table_right) = pane_columns_ext(
                     hp_left,
                     hp_right,
                     state.col_name_w,
                     state.col_size_w,
                     state.col_date_w,
+                    hp_is_rec,
                 );
                 if state.hover_splitter == 0 && y >= pane_hdr_top && y < list_top {
-                    if show_date && x >= date_left && x <= table_right + 4.0 {
+                    if show_date && x >= date_left && x <= date_right + 2.0 {
                         new_hdr_hov = Some((is_r, SortKey::Modified));
                     } else if x >= size_left && x < date_left {
                         new_hdr_hov = Some((is_r, SortKey::Size));
@@ -8723,12 +8819,18 @@ unsafe extern "system" fn wndproc(
             let list_bot = state.list_bottom();
             if let Some(is_r) = state.pane_at_x(x) {
                 let (mp_left, mp_right) = state.pane_bounds_dip(is_r);
-                let (_, _, _, table_right) = pane_columns(
+                let mp_is_rec = if is_r {
+                    state.right_tab.as_ref().map_or(false, |t| t.is_recycle)
+                } else {
+                    state.tab().is_recycle
+                };
+                let (_, _, _, _, _, table_right) = pane_columns_ext(
                     mp_left,
                     mp_right,
                     state.col_name_w,
                     state.col_size_w,
                     state.col_date_w,
+                    mp_is_rec,
                 );
                 if y >= list_top && y < list_bot && x <= table_right + 4.0 {
                     let t = if is_r && state.right_tab.is_some() {
@@ -8768,12 +8870,13 @@ unsafe extern "system" fn wndproc(
             if let Some(is_r) = state.pane_at_x(x) {
                 state.set_active_pane(is_r);
                 let (rp_left, rp_right) = state.pane_bounds_dip(is_r);
-                let (_, _, _, table_right) = pane_columns(
+                let (_, _, _, _, _, table_right) = pane_columns_ext(
                     rp_left,
                     rp_right,
                     state.col_name_w,
                     state.col_size_w,
                     state.col_date_w,
+                    state.tab().is_recycle,
                 );
                 if y >= list_top && y < list_bot && x <= table_right + 4.0 {
                     let row = ((y - list_top + state.tab().scroll_px) / live_row_h()).floor() as usize;
@@ -8893,12 +8996,13 @@ unsafe extern "system" fn wndproc(
                 let row = ((y - list_top + state.tab().scroll_px) / live_row_h()).floor() as usize;
                 let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
                 let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
-                let (_, _, _, table_right) = pane_columns(
+                let (_, _, _, _, _, table_right) = pane_columns_ext(
                     p_left,
                     p_right,
                     state.col_name_w,
                     state.col_size_w,
                     state.col_date_w,
+                    state.tab().is_recycle,
                 );
                 let in_free_space = x > table_right + 4.0;
 
@@ -9048,12 +9152,18 @@ unsafe extern "system" fn wndproc(
             let list_bot = state.list_bottom();
             if let Some(is_r) = state.pane_at_x(x) {
                 let (dp_left, dp_right) = state.pane_bounds_dip(is_r);
-                let (_, _, _, table_right) = pane_columns(
+                let dp_is_rec = if is_r {
+                    state.right_tab.as_ref().map_or(false, |t| t.is_recycle)
+                } else {
+                    state.tab().is_recycle
+                };
+                let (_, _, _, _, _, table_right) = pane_columns_ext(
                     dp_left,
                     dp_right,
                     state.col_name_w,
                     state.col_size_w,
                     state.col_date_w,
+                    dp_is_rec,
                 );
                 if y >= list_top && y < list_bot && x <= table_right + 4.0 {
                     state.set_active_pane(is_r);
@@ -10020,6 +10130,10 @@ fn run_diagnostics(test_open: bool) -> i32 {
     // T17: Undo/Redo history & Batch Multi-Rename engine
     let (hi_ok, hi_detail) = crate::history::run_history_self_test();
     record("T17_undo_batch_rename", hi_ok, hi_detail);
+
+    // T18: Recycle Bin ($I v1/v2 metadata, Original Location, restore/delete, live multi-drive watch roots)
+    let (rb_ok, rb_detail) = crate::recycle::run_recycle_self_test();
+    record("T18_recycle_bin", rb_ok, rb_detail);
 
     println!("\n--- Detailed Benchmarks ---");
     let _ = writeln!(rpt, "\n--- Detailed Benchmarks ---");

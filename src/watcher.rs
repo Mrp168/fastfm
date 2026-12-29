@@ -27,6 +27,7 @@ const WAIT_OBJECT_0: u32 = 0x0000_0000;
 const WAIT_TIMEOUT: u32 = 0x0000_0102;
 const INFINITE: u32 = 0xFFFF_FFFF;
 const DEBOUNCE_MS: u64 = 120;
+const MAX_WATCH_DIRS: usize = 63; // MAXIMUM_WAIT_OBJECTS (64) minus wake_event
 
 #[repr(C)]
 pub(crate) struct Overlapped {
@@ -89,8 +90,41 @@ extern "system" {
     fn PostMessageW(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> i32;
 }
 
+struct WatchSlot {
+    dir_handle: *mut c_void,
+    io_event: *mut c_void,
+    io_pending: bool,
+    buf: Vec<u32>,
+    ov: Box<Overlapped>,
+}
+
+unsafe fn close_all_slots(slots: &mut Vec<WatchSlot>) {
+    for slot in slots.iter_mut() {
+        if slot.dir_handle != INVALID_HANDLE_VALUE && !slot.dir_handle.is_null() {
+            if slot.io_pending {
+                let _ = CancelIoEx(slot.dir_handle, std::ptr::null());
+                let mut transferred = 0u32;
+                let _ = GetOverlappedResult(
+                    slot.dir_handle,
+                    &mut *slot.ov,
+                    &mut transferred,
+                    1,
+                );
+                slot.io_pending = false;
+            }
+            CloseHandle(slot.dir_handle);
+            slot.dir_handle = INVALID_HANDLE_VALUE;
+        }
+        if !slot.io_event.is_null() {
+            CloseHandle(slot.io_event);
+            slot.io_event = std::ptr::null_mut();
+        }
+    }
+    slots.clear();
+}
+
 struct SharedWatch {
-    target: Option<PathBuf>,
+    targets: Vec<PathBuf>,
     dirty_target: bool,
     shutdown: bool,
 }
@@ -107,7 +141,7 @@ impl DirWatcher {
         let wake_event = wake_raw as isize;
         let hwnd_raw = Arc::new(AtomicIsize::new(hwnd.0 as isize));
         let shared = Arc::new(Mutex::new(SharedWatch {
-            target: None,
+            targets: Vec::new(),
             dirty_target: false,
             shutdown: false,
         }));
@@ -119,18 +153,10 @@ impl DirWatcher {
             .name("fastfm-watch".into())
             .spawn(move || unsafe {
                 let wake_h = wake_event as *mut c_void;
-                let io_h = CreateEventW(std::ptr::null(), 1, 0, std::ptr::null());
-                let mut buf = vec![0u32; 4096]; // 16 KB 4-byte aligned buffer
-                let mut dir_handle: *mut c_void = INVALID_HANDLE_VALUE;
-                let mut io_pending = false;
+                let mut slots: Vec<WatchSlot> = Vec::new();
+                let mut wait_handles: Vec<*mut c_void> = Vec::with_capacity(64);
+                let mut wait_slot_idx: Vec<usize> = Vec::with_capacity(64);
                 let mut dirty_since: Option<Instant> = None;
-                let mut ov = Overlapped {
-                    internal: 0,
-                    internal_high: 0,
-                    offset: 0,
-                    offset_high: 0,
-                    h_event: io_h,
-                };
 
                 loop {
                     // Flush debounced notification once 120 ms has elapsed
@@ -149,31 +175,44 @@ impl DirWatcher {
                         }
                     }
 
-                    // Arm overlapped ReadDirectoryChangesW if we have an open handle
-                    if dir_handle != INVALID_HANDLE_VALUE && !io_pending {
-                        ResetEvent(io_h);
-                        ov = Overlapped {
-                            internal: 0,
-                            internal_high: 0,
-                            offset: 0,
-                            offset_high: 0,
-                            h_event: io_h,
-                        };
-                        let ok = ReadDirectoryChangesW(
-                            dir_handle,
-                            buf.as_mut_ptr() as *mut c_void,
-                            (buf.len() * 4) as u32,
-                            0,
-                            WATCH_FILTER,
-                            std::ptr::null_mut(),
-                            &mut ov,
-                            std::ptr::null(),
-                        );
-                        if ok != 0 {
-                            io_pending = true;
-                        } else {
-                            CloseHandle(dir_handle);
-                            dir_handle = INVALID_HANDLE_VALUE;
+                    // Arm overlapped ReadDirectoryChangesW for all open slots
+                    wait_handles.clear();
+                    wait_slot_idx.clear();
+                    wait_handles.push(wake_h);
+
+                    for (idx, slot) in slots.iter_mut().enumerate() {
+                        if slot.dir_handle != INVALID_HANDLE_VALUE
+                            && !slot.dir_handle.is_null()
+                            && !slot.io_pending
+                        {
+                            ResetEvent(slot.io_event);
+                            *slot.ov = Overlapped {
+                                internal: 0,
+                                internal_high: 0,
+                                offset: 0,
+                                offset_high: 0,
+                                h_event: slot.io_event,
+                            };
+                            let ok = ReadDirectoryChangesW(
+                                slot.dir_handle,
+                                slot.buf.as_mut_ptr() as *mut c_void,
+                                (slot.buf.len() * 4) as u32,
+                                0,
+                                WATCH_FILTER,
+                                std::ptr::null_mut(),
+                                &mut *slot.ov,
+                                std::ptr::null(),
+                            );
+                            if ok != 0 {
+                                slot.io_pending = true;
+                            } else {
+                                CloseHandle(slot.dir_handle);
+                                slot.dir_handle = INVALID_HANDLE_VALUE;
+                            }
+                        }
+                        if slot.io_pending {
+                            wait_handles.push(slot.io_event);
+                            wait_slot_idx.push(idx);
                         }
                     }
 
@@ -185,40 +224,29 @@ impl DirWatcher {
                         None => INFINITE,
                     };
 
-                    let handles = [wake_h, io_h];
-                    let count = if io_pending { 2 } else { 1 };
-                    let wait = WaitForMultipleObjects(count, handles.as_ptr(), 0, timeout);
+                    let wait = WaitForMultipleObjects(
+                        wait_handles.len() as u32,
+                        wait_handles.as_ptr(),
+                        0,
+                        timeout,
+                    );
 
                     if wait == WAIT_OBJECT_0 {
                         ResetEvent(wake_h);
-                        let (shutdown, new_target) = {
+                        let (shutdown, new_targets) = {
                             let mut g = s_thread.lock().unwrap();
                             let sd = g.shutdown;
                             let nt = if g.dirty_target {
                                 g.dirty_target = false;
-                                Some(g.target.clone())
+                                Some(g.targets.clone())
                             } else {
                                 None
                             };
                             (sd, nt)
                         };
 
-                        if shutdown || new_target.is_some() {
-                            if dir_handle != INVALID_HANDLE_VALUE {
-                                if io_pending {
-                                    let _ = CancelIoEx(dir_handle, std::ptr::null());
-                                    let mut transferred = 0u32;
-                                    let _ = GetOverlappedResult(
-                                        dir_handle,
-                                        &mut ov,
-                                        &mut transferred,
-                                        1,
-                                    );
-                                    io_pending = false;
-                                }
-                                CloseHandle(dir_handle);
-                                dir_handle = INVALID_HANDLE_VALUE;
-                            }
+                        if shutdown || new_targets.is_some() {
+                            close_all_slots(&mut slots);
                             dirty_since = None;
                         }
 
@@ -226,40 +254,71 @@ impl DirWatcher {
                             break;
                         }
 
-                        if let Some(Some(path)) = new_target {
-                            let w: Vec<u16> = path
-                                .to_string_lossy()
-                                .encode_utf16()
-                                .chain(std::iter::once(0))
-                                .collect();
-                            dir_handle = CreateFileW(
-                                w.as_ptr(),
-                                FILE_LIST_DIRECTORY,
-                                FILE_SHARE_ALL,
-                                std::ptr::null(),
-                                OPEN_EXISTING,
-                                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED,
-                                std::ptr::null_mut(),
-                            );
+                        if let Some(paths) = new_targets {
+                            for path in paths.into_iter().take(MAX_WATCH_DIRS) {
+                                let w: Vec<u16> = path
+                                    .to_string_lossy()
+                                    .encode_utf16()
+                                    .chain(std::iter::once(0))
+                                    .collect();
+                                let dh = CreateFileW(
+                                    w.as_ptr(),
+                                    FILE_LIST_DIRECTORY,
+                                    FILE_SHARE_ALL,
+                                    std::ptr::null(),
+                                    OPEN_EXISTING,
+                                    FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED,
+                                    std::ptr::null_mut(),
+                                );
+                                if dh != INVALID_HANDLE_VALUE && !dh.is_null() {
+                                    let ev = CreateEventW(
+                                        std::ptr::null(),
+                                        1,
+                                        0,
+                                        std::ptr::null(),
+                                    );
+                                    if !ev.is_null() {
+                                        slots.push(WatchSlot {
+                                            dir_handle: dh,
+                                            io_event: ev,
+                                            io_pending: false,
+                                            buf: vec![0u32; 4096],
+                                            ov: Box::new(Overlapped {
+                                                internal: 0,
+                                                internal_high: 0,
+                                                offset: 0,
+                                                offset_high: 0,
+                                                h_event: ev,
+                                            }),
+                                        });
+                                    } else {
+                                        CloseHandle(dh);
+                                    }
+                                }
+                            }
                         }
-                    } else if wait == WAIT_OBJECT_0 + 1 {
+                    } else if wait > WAIT_OBJECT_0
+                        && wait < WAIT_OBJECT_0 + wait_handles.len() as u32
+                    {
+                        let slot_i = wait_slot_idx[(wait - WAIT_OBJECT_0 - 1) as usize];
+                        let slot = &mut slots[slot_i];
                         let mut bytes = 0u32;
-                        let ok = GetOverlappedResult(dir_handle, &mut ov, &mut bytes, 0);
-                        io_pending = false;
+                        let ok = GetOverlappedResult(slot.dir_handle, &mut *slot.ov, &mut bytes, 0);
+                        slot.io_pending = false;
                         if ok != 0 {
                             if dirty_since.is_none() {
                                 dirty_since = Some(Instant::now());
                             }
                         } else {
-                            CloseHandle(dir_handle);
-                            dir_handle = INVALID_HANDLE_VALUE;
+                            CloseHandle(slot.dir_handle);
+                            slot.dir_handle = INVALID_HANDLE_VALUE;
                         }
                     } else if wait == WAIT_TIMEOUT {
                         // Top of loop flushes dirty_since cleanly
                     }
                 }
 
-                CloseHandle(io_h);
+                close_all_slots(&mut slots);
                 CloseHandle(wake_h);
             })
             .expect("failed to spawn dir watcher");
@@ -272,12 +331,16 @@ impl DirWatcher {
     }
 
     pub fn watch(&self, dir: PathBuf) {
+        self.watch_many(vec![dir]);
+    }
+
+    pub fn watch_many(&self, dirs: Vec<PathBuf>) {
         {
             let mut g = self.shared.lock().unwrap();
-            if g.target.as_ref() == Some(&dir) {
+            if g.targets == dirs {
                 return;
             }
-            g.target = Some(dir);
+            g.targets = dirs;
             g.dirty_target = true;
         }
         unsafe {
@@ -298,4 +361,3 @@ impl Drop for DirWatcher {
         }
     }
 }
-
