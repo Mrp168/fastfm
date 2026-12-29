@@ -1647,6 +1647,8 @@ struct AppState {
     sidebar_scroll_px: f32,
     dragging_sidebar_thumb: bool,
     sidebar_drag_offset_y: f32,
+    closed_tabs: Vec<PathBuf>,
+    dragging_tab: Option<(usize, f32, bool)>,
     pending_drag: Option<PendingDrag>,
     marquee: Option<MarqueeDrag>,
     drop_state: Option<DropState>,
@@ -1745,6 +1747,9 @@ impl AppState {
         }
         if self.dragging_sidebar_thumb {
             self.dragging_sidebar_thumb = false;
+            changed = true;
+        }
+        if self.dragging_tab.take().is_some() {
             changed = true;
         }
         if self.marquee.take().is_some() {
@@ -3092,6 +3097,60 @@ impl AppState {
         self.sidebar_scroll_px = self.sidebar_scroll_px.clamp(0.0, max_sb);
     }
 
+    fn ensure_sidebar_path_visible(&mut self, dir_norm: &str) {
+        let max_sb = self.sidebar_max_scroll();
+        if max_sb <= 0.0 || dir_norm.is_empty() {
+            self.sidebar_scroll_px = 0.0;
+            return;
+        }
+        let mut cy = 8.0f32;
+        let mut exact_range: Option<(f32, f32)> = None;
+        let mut drive_prefix_range: Option<(f32, f32)> = None;
+
+        if !self.sidebar.quick.is_empty() {
+            cy += SIDEBAR_SEC_H;
+            for item in &self.sidebar.quick {
+                if item.path_norm == dir_norm {
+                    exact_range = Some((cy, cy + SIDEBAR_QUICK_H));
+                    break;
+                }
+                cy += SIDEBAR_QUICK_H;
+            }
+            if exact_range.is_none() {
+                cy += 10.0;
+            }
+        }
+        if exact_range.is_none() && !self.sidebar.drives.is_empty() {
+            cy += SIDEBAR_SEC_H;
+            for d in &self.sidebar.drives {
+                let top = cy;
+                let bot = cy + SIDEBAR_DRIVE_H;
+                if d.path_norm == dir_norm {
+                    exact_range = Some((top, bot));
+                    break;
+                }
+                if drive_prefix_range.is_none()
+                    && !d.path_norm.is_empty()
+                    && dir_norm.starts_with(&d.path_norm)
+                    && (d.path_norm.ends_with('\\')
+                        || dir_norm.as_bytes().get(d.path_norm.len()) == Some(&b'\\'))
+                {
+                    drive_prefix_range = Some((top, bot));
+                }
+                cy += SIDEBAR_DRIVE_H;
+            }
+        }
+
+        if let Some((top, bot)) = exact_range.or(drive_prefix_range) {
+            let vp_h = self.sidebar_viewport_height();
+            if top < self.sidebar_scroll_px + 4.0 {
+                self.sidebar_scroll_px = (top - 8.0).clamp(0.0, max_sb);
+            } else if bot > self.sidebar_scroll_px + vp_h - 4.0 {
+                self.sidebar_scroll_px = (bot - vp_h + 8.0).clamp(0.0, max_sb);
+            }
+        }
+    }
+
     fn is_builtin_quick_path(&self, path: &Path) -> bool {
         let pn = crate::sidebar::norm_path(path);
         self.sidebar
@@ -3175,6 +3234,8 @@ impl AppState {
         self.right_active = target;
         self.focus = FocusMode::List;
         self.watch_active_tab();
+        let dn = self.tab().dir_norm.clone();
+        self.ensure_sidebar_path_visible(&dn);
         self.refresh_status_text();
         self.invalidate();
     }
@@ -3321,11 +3382,13 @@ impl AppState {
     fn open_new_tab(&mut self, dir: PathBuf) {
         let id = self.next_tab_id;
         self.next_tab_id += 1;
+        let dn = norm_path(&dir);
         let tab = Tab::new(id, dir.clone());
         self.tabs.push(tab);
         self.active_tab = self.tabs.len() - 1;
         self.right_active = false;
         self.hovered_row = None;
+        self.ensure_sidebar_path_visible(&dn);
         self.navigate_internal(dir, false, false, None);
     }
 
@@ -3342,6 +3405,8 @@ impl AppState {
         self.last_error = None;
         self.watch_active_tab();
         self.clamp_scroll();
+        let dn = self.tab().dir_norm.clone();
+        self.ensure_sidebar_path_visible(&dn);
         self.refresh_status_text();
         self.invalidate();
         println!(
@@ -3357,6 +3422,12 @@ impl AppState {
             return;
         }
         let removed = self.tabs.remove(idx);
+        if !removed.dir.as_os_str().is_empty() {
+            if self.closed_tabs.len() >= 16 {
+                self.closed_tabs.remove(0);
+            }
+            self.closed_tabs.push(removed.dir);
+        }
         self.dir_sizes.cancel_tab(removed.id);
         // Drop large listings immediately so closing a 100k tab releases RAM
         if removed.listing.len() <= 4096 {
@@ -3370,11 +3441,33 @@ impl AppState {
         self.focus = FocusMode::List;
         self.hovered_row = None;
         self.watch_active_tab();
+        let dn = self.tab().dir_norm.clone();
+        self.ensure_sidebar_path_visible(&dn);
+        self.refresh_status_text();
+        self.invalidate();
+    }
+
+    fn reopen_closed_tab(&mut self) {
+        while let Some(dir) = self.closed_tabs.pop() {
+            let valid = crate::recycle::is_recycle_bin_path(&dir)
+                || dir.is_dir()
+                || split_archive_path(&dir).map(|(z, _)| z.is_file()).unwrap_or(false);
+            if valid {
+                self.open_new_tab(dir);
+                self.status_flash = Some("Reopened closed tab".into());
+                self.refresh_status_text();
+                self.invalidate();
+                return;
+            }
+        }
+        self.status_flash = Some("No closed tabs to reopen".into());
         self.refresh_status_text();
         self.invalidate();
     }
 
     fn navigate(&mut self, path: PathBuf, push_history: bool) {
+        let dn = norm_path(&path);
+        self.ensure_sidebar_path_visible(&dn);
         self.navigate_internal(path, push_history, false, None);
     }
 
@@ -5206,7 +5299,11 @@ impl AppState {
                     .as_ref()
                     .map(|d| d.highlight == DropHighlight::Tab(i))
                     .unwrap_or(false);
-                if is_drop_tab {
+                let is_drag_tab = self
+                    .dragging_tab
+                    .map(|(di, _, moved)| moved && di == i)
+                    .unwrap_or(false);
+                if is_drop_tab || is_drag_tab {
                     draw_round_box(dc, tx1, ty1, tx2, ty2, r_pill, gdi.br_select, gdi.pen_accent);
                 } else if is_active {
                     fill_round_rect(dc, tx1, ty1, tx2, ty2, r_pill, gdi.br_surface);
@@ -7411,6 +7508,8 @@ pub fn run(initial_dir: &str) -> Result<()> {
             sidebar_scroll_px: 0.0,
             dragging_sidebar_thumb: false,
             sidebar_drag_offset_y: 0.0,
+            closed_tabs: Vec::new(),
+            dragging_tab: None,
             pending_drag: None,
             marquee: None,
             drop_state: None,
@@ -7928,6 +8027,10 @@ unsafe fn handle_chrome_lbutton_down(
                     state.close_tab(idx);
                 } else {
                     state.switch_tab(idx);
+                    if state.tabs.len() > 1 {
+                        state.dragging_tab = Some((idx, x, false));
+                        SetCapture(hwnd.0);
+                    }
                 }
             }
         }
@@ -8851,6 +8954,52 @@ unsafe extern "system" fn wndproc(
                 return LRESULT(0);
             }
 
+            if let Some((mut drag_idx, start_x, mut moved)) = state.dragging_tab {
+                if (wparam.0 as u32 & MK_LBUTTON) == 0 {
+                    state.dragging_tab = None;
+                    ReleaseCapture();
+                    state.invalidate();
+                } else {
+                    if !moved && (x - start_x).abs() >= 6.0 {
+                        moved = true;
+                    }
+                    if moved && state.tabs.len() > 1 {
+                        let tw = state.tab_width();
+                        let raw_slot = ((x - 6.0) / (tw + 4.0)).floor() as isize;
+                        let target_idx = raw_slot.clamp(0, (state.tabs.len() - 1) as isize) as usize;
+                        if target_idx != drag_idx {
+                            let moved_tab = state.tabs.remove(drag_idx);
+                            state.tabs.insert(target_idx, moved_tab);
+                            if state.active_tab == drag_idx {
+                                state.active_tab = target_idx;
+                            } else if drag_idx < state.active_tab && target_idx >= state.active_tab {
+                                state.active_tab -= 1;
+                            } else if drag_idx > state.active_tab && target_idx <= state.active_tab {
+                                state.active_tab += 1;
+                            }
+                            drag_idx = target_idx;
+                        }
+                    }
+                    state.dragging_tab = Some((drag_idx, start_x, moved));
+                    state.hovered_tab = Some(drag_idx);
+                    state.invalidate();
+                }
+                return LRESULT(0);
+            }
+            if state.dragging_sidebar_thumb {
+                if (wparam.0 as u32 & MK_LBUTTON) == 0 {
+                    state.dragging_sidebar_thumb = false;
+                    ReleaseCapture();
+                    state.invalidate();
+                } else if let Some((_, thumb_h)) = state.sidebar_thumb_metrics() {
+                    let track_span = (state.sidebar_viewport_height() - thumb_h).max(1.0);
+                    let new_top = (y - state.sidebar_drag_offset_y - state.body_top()).clamp(0.0, track_span);
+                    let max_s = state.sidebar_max_scroll();
+                    state.sidebar_scroll_px = (new_top / track_span) * max_s;
+                    state.invalidate();
+                }
+                return LRESULT(0);
+            }
             if state.dragging_thumb {
                 let target_tab = if state.dragging_pane_right && state.right_tab.is_some() {
                     state.right_tab.as_ref().unwrap()
@@ -9155,6 +9304,11 @@ unsafe extern "system" fn wndproc(
             }
             if state.marquee.take().is_some() {
                 KillTimer(hwnd.0, MARQUEE_TIMER_ID);
+                ReleaseCapture();
+                state.invalidate();
+                return LRESULT(0);
+            }
+            if state.dragging_tab.take().is_some() {
                 ReleaseCapture();
                 state.invalidate();
                 return LRESULT(0);
@@ -9701,6 +9855,10 @@ unsafe extern "system" fn wndproc(
             }
             if ctrl && shift && vk == b'D' as u16 {
                 state.shelf_add_selected();
+                return LRESULT(0);
+            }
+            if ctrl && shift && vk == b'T' as u16 {
+                state.reopen_closed_tab();
                 return LRESULT(0);
             }
             if ctrl && vk == b'T' as u16 {
