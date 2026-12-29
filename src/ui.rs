@@ -3447,6 +3447,38 @@ impl AppState {
         self.invalidate();
     }
 
+    fn close_tabs_for_context(&mut self, clicked_idx: usize, close_right: bool) {
+        let count = self.tabs.len();
+        if count <= 1 || clicked_idx >= count || (close_right && clicked_idx + 1 >= count) {
+            return;
+        }
+        let (keep, new_active) = tab_context_indices(count, self.active_tab, clicked_idx, close_right);
+        for idx in (0..count).rev() {
+            if !keep.contains(&idx) {
+                let removed = self.tabs.remove(idx);
+                if !removed.dir.as_os_str().is_empty() {
+                    if self.closed_tabs.len() >= 16 {
+                        self.closed_tabs.remove(0);
+                    }
+                    self.closed_tabs.push(removed.dir);
+                }
+                self.dir_sizes.cancel_tab(removed.id);
+                if removed.listing.len() <= 4096 {
+                    self.worker.recycle(removed.listing);
+                }
+            }
+        }
+        self.active_tab = new_active;
+        self.focus = FocusMode::List;
+        self.hovered_row = None;
+        self.hovered_tab = None;
+        self.watch_active_tab();
+        let dn = self.tab().dir_norm.clone();
+        self.ensure_sidebar_path_visible(&dn);
+        self.refresh_status_text();
+        self.invalidate();
+    }
+
     fn reopen_closed_tab(&mut self) {
         while let Some(dir) = self.closed_tabs.pop() {
             let valid = crate::recycle::is_recycle_bin_path(&dir)
@@ -6378,6 +6410,27 @@ impl AppState {
     }
 }
 
+fn tab_context_indices(
+    tab_count: usize,
+    active_tab: usize,
+    clicked_idx: usize,
+    close_right: bool,
+) -> (Vec<usize>, usize) {
+    if tab_count == 0 || clicked_idx >= tab_count {
+        return (Vec::new(), 0);
+    }
+    let keep: Vec<usize> = if close_right {
+        (0..=clicked_idx).collect()
+    } else {
+        vec![clicked_idx]
+    };
+    let active = keep
+        .iter()
+        .position(|&idx| idx == active_tab)
+        .unwrap_or(keep.len() - 1);
+    (keep, active)
+}
+
 #[inline]
 fn fold_u16(c: u16) -> u16 {
     if (b'A' as u16..=b'Z' as u16).contains(&c) {
@@ -8525,6 +8578,7 @@ unsafe extern "system" fn wndproc(
         let cx = (lparam.0 & 0xFFFF) as i16 as i32;
         let cy = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
         enum RClickHit {
+            Tab(usize),
             Sidebar(SidebarTarget),
             List(bool),
         }
@@ -8533,7 +8587,15 @@ unsafe extern "system" fn wndproc(
             let scale = state.dpi / 96.0;
             let x_dip = cx as f32 / scale;
             let y_dip = cy as f32 / scale;
-            if let Some(target) = state.sidebar_hit_test(x_dip, y_dip) {
+            if y_dip < TAB_BAR_H && x_dip >= 6.0 {
+                let tw = state.tab_width();
+                let idx = ((x_dip - 6.0) / (tw + 4.0)).floor() as usize;
+                if idx < state.tabs.len() {
+                    Some(RClickHit::Tab(idx))
+                } else {
+                    None
+                }
+            } else if let Some(target) = state.sidebar_hit_test(x_dip, y_dip) {
                 Some(RClickHit::Sidebar(target))
             } else {
                 let list_top = state.list_top();
@@ -8548,6 +8610,47 @@ unsafe extern "system" fn wndproc(
             }
         };
         match hit {
+            Some(RClickHit::Tab(idx)) => {
+                let clicked_id = (&(*ptr).tabs)[idx].id;
+                let mut pt = POINT { x: cx, y: cy };
+                ClientToScreen(hwnd.0, &mut pt);
+                let can_reopen = !(*ptr).closed_tabs.is_empty();
+                let action = crate::menu::show_tab_context_menu(
+                    hwnd,
+                    pt.x,
+                    pt.y,
+                    can_reopen,
+                    (*ptr).tabs.len(),
+                    idx,
+                );
+                let state = &mut *ptr;
+                let live_idx = state.tabs.iter().position(|t| t.id == clicked_id);
+                match action {
+                    crate::menu::TabMenuAction::Duplicate => {
+                        if let Some(idx) = live_idx {
+                            let dir = state.tabs[idx].dir.clone();
+                            state.open_new_tab(dir);
+                        }
+                    }
+                    crate::menu::TabMenuAction::ReopenClosed => state.reopen_closed_tab(),
+                    crate::menu::TabMenuAction::Close => {
+                        if let Some(idx) = live_idx {
+                            state.close_tab(idx);
+                        }
+                    }
+                    crate::menu::TabMenuAction::CloseOther => {
+                        if let Some(idx) = live_idx {
+                            state.close_tabs_for_context(idx, false);
+                        }
+                    }
+                    crate::menu::TabMenuAction::CloseRight => {
+                        if let Some(idx) = live_idx {
+                            state.close_tabs_for_context(idx, true);
+                        }
+                    }
+                    crate::menu::TabMenuAction::None => {}
+                }
+            }
             Some(RClickHit::Sidebar(target)) => {
                 open_sidebar_context_menu_safe(hwnd, ptr, cx, cy, target);
             }
@@ -10658,6 +10761,28 @@ mod tests {
     fn test_shell_execute_info_size() {
         let expected = if std::mem::size_of::<usize>() == 8 { 112 } else { 60 };
         assert_eq!(std::mem::size_of::<ShellExecuteInfoW>(), expected);
+    }
+
+    #[test]
+    fn tab_context_close_other_keeps_clicked_and_maps_active() {
+        let (keep, active) = tab_context_indices(4, 0, 2, false);
+        assert_eq!(keep, vec![2]);
+        assert_eq!(active, 0);
+
+        let (keep, active) = tab_context_indices(4, 2, 2, false);
+        assert_eq!(keep, vec![2]);
+        assert_eq!(active, 0);
+
+        let (keep, active) = tab_context_indices(4, 3, 2, false);
+        assert_eq!(keep, vec![2]);
+        assert_eq!(active, 0);
+    }
+
+    #[test]
+    fn tab_context_close_right_preserves_active_before_or_clicked() {
+        assert_eq!(tab_context_indices(5, 1, 3, true), (vec![0, 1, 2, 3], 1));
+        assert_eq!(tab_context_indices(5, 3, 3, true), (vec![0, 1, 2, 3], 3));
+        assert_eq!(tab_context_indices(5, 4, 3, true), (vec![0, 1, 2, 3], 3));
     }
 }
 

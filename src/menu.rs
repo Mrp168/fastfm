@@ -42,6 +42,11 @@ const CMD_PIN_TOGGLE: u32 = 126;
 const CMD_SIDEBAR_MOVE_UP: u32 = 127;
 const CMD_SIDEBAR_MOVE_DOWN: u32 = 128;
 const CMD_THEME_BASE: u32 = 200;
+const CMD_TAB_DUPLICATE: u32 = 300;
+const CMD_TAB_REOPEN: u32 = 301;
+const CMD_TAB_CLOSE: u32 = 302;
+const CMD_TAB_CLOSE_OTHER: u32 = 303;
+const CMD_TAB_CLOSE_RIGHT: u32 = 304;
 
 #[link(name = "user32")]
 #[allow(non_snake_case)]
@@ -350,6 +355,64 @@ pub enum SidebarMenuAction {
     MoveUp,
     MoveDown,
     Unpin,
+}
+
+pub enum TabMenuAction {
+    None,
+    Duplicate,
+    ReopenClosed,
+    Close,
+    CloseOther,
+    CloseRight,
+}
+
+pub fn show_tab_context_menu(
+    hwnd: HWND,
+    screen_x: i32,
+    screen_y: i32,
+    can_reopen: bool,
+    tab_count: usize,
+    clicked_idx: usize,
+) -> TabMenuAction {
+    unsafe {
+        let hmenu = CreatePopupMenu();
+        if hmenu.is_null() {
+            return TabMenuAction::None;
+        }
+        add_item(hmenu, CMD_TAB_DUPLICATE, "Duplicate Tab", true);
+        add_item(
+            hmenu,
+            CMD_TAB_REOPEN,
+            "Reopen Closed Tab\tCtrl+Shift+T",
+            can_reopen,
+        );
+        add_sep(hmenu);
+        add_item(hmenu, CMD_TAB_CLOSE, "Close Tab\tCtrl+W", tab_count > 1);
+        add_item(hmenu, CMD_TAB_CLOSE_OTHER, "Close Other Tabs", tab_count > 1);
+        add_item(
+            hmenu,
+            CMD_TAB_CLOSE_RIGHT,
+            "Close Tabs to the Right",
+            clicked_idx + 1 < tab_count,
+        );
+        let cmd = TrackPopupMenuEx(
+            hmenu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTALIGN,
+            screen_x,
+            screen_y,
+            hwnd.0,
+            std::ptr::null(),
+        );
+        DestroyMenu(hmenu);
+        match cmd {
+            CMD_TAB_DUPLICATE => TabMenuAction::Duplicate,
+            CMD_TAB_REOPEN => TabMenuAction::ReopenClosed,
+            CMD_TAB_CLOSE => TabMenuAction::Close,
+            CMD_TAB_CLOSE_OTHER => TabMenuAction::CloseOther,
+            CMD_TAB_CLOSE_RIGHT => TabMenuAction::CloseRight,
+            _ => TabMenuAction::None,
+        }
+    }
 }
 
 pub fn show_sidebar_menu(
