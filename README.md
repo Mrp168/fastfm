@@ -56,7 +56,6 @@ Most modern file managers carry a heavy UI stack between you and your files. fas
 
 The portable ZIP needs no installation — unzip and run `fastfm.exe`.
 
-The binaries are not code-signed yet, so Windows SmartScreen may warn on first run ("More info" → "Run anyway"). Verify your download against `SHA256SUMS.txt` on the release page.  ![VirusTotal: all four v0.1.2 files scan clean](docs/virustotal.png)  VirusTotal reports: [x64 MSI](https://www.virustotal.com/gui/file/4d04bd7d80ae6661d835a30a84d4c721efb5e48cdd3549b97636ec6415934054) (0/40) · [x64 portable](https://www.virustotal.com/gui/file/7e727fdc27a3c35c51a93099b1c79bfb3fe9565a37e5a9d35b2e06955f3bd809) (0/68) · [ARM64 MSI](https://www.virustotal.com/gui/file/8f1c10fb0516d6c0fcaa33d92c0dc0f979465e696d4bafcb645323a362cd81b7) (0/62) · [ARM64 portable](https://www.virustotal.com/gui/file/31d54789bb2556099146689afcd3166f56d7517aff95382bc441182e81a04b75) (0/50)
 
 
 
