@@ -6,11 +6,15 @@ All notable changes to fastfm are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Tab strip right-click context menu: Duplicate Tab, Reopen Closed Tab, Close Tab, Close Other Tabs, and Close Tabs to the Right
+
 ##  [0.1.2] - 2026-12-30
 
 ### Added
 - Pinned Quick Access folders (persisted, reorderable)
 - Open in Terminal (`Alt+T`) — open a terminal in the current folder
+- Tab restore (`Ctrl+Shift+T`), drag-to-reorder tabs, and theme cycling (`Ctrl+Shift+P`)
 - Recycle Bin Original Location column (sortable and resizable), live multi-drive watcher, and scrollable sidebar
 
 ### Changed
@@ -71,3 +75,4 @@ First public beta.
 ### Known limitations
 - Windows x64 only; unsigned binary (SmartScreen warning on first run)
 - Benchmarks measured on one machine; Recycle Bin speed not yet benchmarked
+
