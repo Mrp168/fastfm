@@ -6,6 +6,8 @@ All notable changes to fastfm are documented here. The format follows
 
 ## [Unreleased]
 
+##  [0.1.2] - 2026-12-30
+
 ### Added
 - Pinned Quick Access folders (persisted, reorderable)
 - Open in Terminal (`Alt+T`) — open a terminal in the current folder
