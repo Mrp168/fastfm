@@ -153,7 +153,7 @@ numbers yourself with `--diag` and `--bench`.
 - Built-in Recycle Bin: browse, restore selected/all, empty with live total size, delete permanently, safe double-click preview/open for recycled files and folders
 - Undo/redo, batch rename
 - Explorer context-menu integration (`--install-shell` / `--uninstall-shell`)
-- OLE drag & drop, shell associations, themes with DPI-aware rebuilds, incl. Carbon theme *(next release)*
+- OLE drag & drop, shell associations, themes with DPI-aware rebuilds, incl. Carbon theme with dynamic 3x3 sidebar swatch, dimmed extensions, mono metadata, inline size micro-bars, 10-segment drive meters, inset accent rails, hover-only tab close, and mono telemetry *(next release)*
 - Built-in diagnostics and benchmarks: `--diag`, `--bench`, `--bench-threads`
 
 More: [How fastfm works](docs/architecture.md) · [Keyboard shortcuts](docs/keyboard-shortcuts.md) · [Changelog](CHANGELOG.md)
@@ -173,7 +173,7 @@ No. There is no account, no telemetry, and no networking code in the source. Che
 Run `fastfm.exe --uninstall-shell` first. If you used the installer, uninstall fastfm from Windows Settings; if you used the portable ZIP, just delete the folder.
 
 **Something is slow or broken. What helps most?**
-Open an issue and paste the output of `fastfm.exe --diag | Out-Host`. It runs 16 self-checks and prints timings from your machine.
+Open an issue and paste the output of `fastfm.exe --diag | Out-Host`. It runs 17 self-checks and prints timings from your machine.
 
 ## Status
 
