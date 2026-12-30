@@ -71,7 +71,7 @@ Optional shell integration (Explorer context menu):
 
 ## Benchmarks
 
-Measured on the author's machine: Ryzen 7 9700X, 32 GB RAM, Gen4 SSD, Windows, elevated for $MFT access (normal use does not require administrator rights). Your numbers will differ — run `fastfm.exe --diag` and `fastfm.exe --bench-threads` to measure on your own system. Copy tests are 5-run medians; small-file copy depends heavily on the destination drive and antivirus, so both a system drive (C:) and a secondary drive (D:) are shown.
+Measured on the author's machine: Ryzen 7 9700X, 32 GB RAM, Gen4 SSD, Windows, elevated for $MFT access (normal use does not require administrator rights). Your numbers will differ — run `fastfm.exe --diag` and `fastfm.exe --bench-threads` to measure on your own system. Updated 2026-12-30 on main `199f6fa`, elevated (admin) on Grobi: `--diag` 17/17 passed; bench medians as noted per row (empty folder median of 5, 100k open median of 3). Earlier copy medians are kept and labeled as earlier; small-file copy depends heavily on the destination drive and antivirus.
 
 | Test | Result |
 | --- | --- |
@@ -79,11 +79,19 @@ Measured on the author's machine: Ryzen 7 9700X, 32 GB RAM, Gen4 SSD, Windows, e
 | Open folder with 100,000 files (median of 3) | 26.63 ms |
 | Directory scan of 100,000 entries | 26.32 ms |
 | Sort 100,000 entries | 0.31 ms |
-| Copy 10,000 × 4 KB files → D: (2 threads, median) | 0.80 s |
-| Copy 10,000 × 4 KB files → C: (2 threads, median) | 1.72 s |
-| MFT size index, 1.44M files | ~1.3–1.6 s (background) |
+| Copy 10,000 × 4 KB files → D: (earlier, 2 threads, median) | 0.80 s |
+| Copy 10,000 × 4 KB files → C: (earlier, 2 threads, median) | 1.72 s |
+| Copy 10,000 × 4 KB files, C: Temp (4 threads, 2026-12-30) | 2.17 s |
+| Extract 10,000-file ZIP | 1.98 s |
+| Compress 10,000 files (16 threads) | 0.23 s |
+| Whole-PC MFT search index build (admin) | 1,689.9 ms, 1,552,390 entries |
+| MFT search query "test" / "beamng" | 7.05 ms (21,771 hits) / 1.65 ms (20 hits) |
+| Filter 100,000 entries | 0.82 ms |
+| NtQueryDirectoryFile, 5,000 entries (sync / parallel 8 threads) | 1.70 ms / 0.73 ms (6.87M entries/s) |
+| Sidebar render | 0.26 ms |
+| RAM, 100,000-file folder open | 8.80 MB private working set / 15.60 MB total |
 | RAM at startup (initial / final / peak, --diag) | 7.32 MB / 11.81 MB / 12.43 MB |
-| Binary size | 3.2 MB exe (1.53 MB x64 portable zip, 1.57 MB x64 MSI installer) |
+| Binary size | 3.57 MB exe (current main; v0.1.2 downloads unchanged: 1.53 MB x64 portable zip, 1.57 MB x64 MSI installer) |
 
 Notes from tuning, for the curious:
 
