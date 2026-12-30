@@ -8,6 +8,7 @@ All notable changes to fastfm are documented here. The format follows
 
 ### Added
 - Tab strip right-click context menu: Duplicate Tab, Reopen Closed Tab, Close Tab, Close Other Tabs, and Close Tabs to the Right
+- Carbon theme (neutral graphite, copper accent), in the `Ctrl+Shift+P` theme cycle
 
 ##  [0.1.2] - 2026-12-30
 
