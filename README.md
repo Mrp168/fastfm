@@ -77,7 +77,7 @@ Measured on the author's machine: Ryzen 7 9700X, 32 GB RAM, Gen4 SSD, Windows, e
 | --- | --- |
 | Open empty folder (median of 5) | 0.02 ms |
 | Open folder with 100,000 files (median of 3) | 26.63 ms |
-| Directory scan of 100,000 entries | ~23 ms (172 syscalls) |
+| Directory scan of 100,000 entries | 26.32 ms |
 | Sort 100,000 entries | 0.31 ms |
 | Copy 10,000 × 4 KB files → D: (2 threads, median) | 0.80 s |
 | Copy 10,000 × 4 KB files → C: (2 threads, median) | 1.72 s |
