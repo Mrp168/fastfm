@@ -10,9 +10,10 @@ All notable changes to fastfm are documented here. The format follows
 
 ### Added
 - Unified 3-row command bar (`Ctrl+Shift+B` to toggle) with filter funnel, crisp sort arrows, GDI 2-pane split icon, and Delete button (`Shift+Click` for permanent delete)
-- Native tab strip right-click context menu: Duplicate Tab, Reopen Closed Tab, Close Tab, Close Other Tabs, and Close Tabs to the Right
-- Carbon theme preset and dynamic 3x3 theme swatch grid in Settings
-- 10-segment sidebar drive meters, inset accent rails, hover-only tab close buttons, dimmed file extensions, monospace metadata/telemetry, and inline size micro-bars
+- Tab strip right-click context menu: Duplicate Tab, Reopen Closed Tab, Close Tab, Close Other Tabs, and Close Tabs to the Right
+- Carbon theme (neutral graphite, copper accent) in the `Ctrl+Shift+P` theme cycle, with a dynamic 3x3 theme swatch grid
+- Dimmed file extensions, mono metadata columns, and inline size micro-bars
+- 10-segment drive meters, inset accent rails, hover-only tab close, and mono telemetry
 
 ### Fixed
 - Drag-and-drop and marquee selection visuals no longer stay stuck after cancelling via desktop right-click or losing mouse capture (`WM_CAPTURECHANGED`)

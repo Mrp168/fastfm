@@ -22,3 +22,6 @@
 | `Ctrl+Enter` | Open in new tab (search results) |
 | `Ctrl+Shift+A` | Admin MFT index (search) |
 | `Esc` | Close search / preview |
+
+Tabs also have a right-click menu (Duplicate / Reopen Closed / Close / Close Others / Close to the Right) *(next release)*, and the tab close button appears on hover *(next release)*.
+

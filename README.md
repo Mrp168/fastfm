@@ -5,7 +5,7 @@
 ![fastfm — The folder is already there.](docs/cover.jpg)
 
 A native Windows file manager in Rust, drawn directly with Win32 + GDI.
-No UI framework. No Electron. No webview. A 3.2 MB exe that idles at 7–11 MB of RAM.
+No UI framework. No Electron. No webview. A 3.57 MB exe (current main) that idles at 7–12 MB of RAM and opens a 100,000-file folder in ~27 ms.
 
 [![Version](https://img.shields.io/badge/version-v0.1.2-2ea44f.svg)](https://github.com/Mrp168/fastfm/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -17,9 +17,9 @@ No UI framework. No Electron. No webview. A 3.2 MB exe that idles at 7–11 MB o
 
 </div>
 
-| **49 ms** | **7–11 MB** | **0.80 s** | **172 syscalls** |
+| **~27 ms** | **7–12 MB** | **0.80 s** | **0.31 ms** |
 | :---: | :---: | :---: | :---: |
-| to open a folder of 100,000 files (warm) | RAM at startup | to copy 10,000 small files (median, secondary SSD) | to scan 100,000 directory entries |
+| to open a folder of 100,000 files (26.63 ms, median of 3) | RAM at startup | to copy 10,000 small files (earlier median, C: → D:) | to sort 100,000 entries |
 
 ![fastfm showing a home folder with instant folder sizes](docs/screenshot.png)
 
@@ -31,7 +31,7 @@ No UI framework. No Electron. No webview. A 3.2 MB exe that idles at 7–11 MB o
 
 Most modern file managers carry a heavy UI stack between you and your files. fastfm removes the stack:
 
-- Directory listing through batched `NtQueryDirectoryFile` calls — 100,000 entries in ~23 ms
+- Directory listing through batched `NtQueryDirectoryFile` calls — 100,000 entries scanned in 26.32 ms
 - Live updates through the NTFS USN journal — changes appear in under half a millisecond
 - Folder sizes from an MFT index, built lazily per drive in the background
 - A hand-rolled parallel copy engine, tuned by measurement: 2 threads beat 16, and the manual loop beat `CopyFileExW`
@@ -39,9 +39,9 @@ Most modern file managers carry a heavy UI stack between you and your files. fas
 
 | **Never waits** | **Sizes without waiting** | **Yours to inspect** |
 | --- | --- | --- |
-| Listing, sorting and copying run off the window's thread. A folder of 100,000 files opens in 49 ms warm, 71 ms cold. | Every folder shows its real size, from an MFT index — no right-click, Properties, wait. | ~24,000 lines of Rust, 5 dependencies, MIT licensed. Build it yourself in one command. |
+| Listing, sorting and copying run off the window's thread. A folder of 100,000 files opens in ~27 ms warm, 71 ms cold. | Every folder shows its real size, from an MFT index — no right-click, Properties, wait. | ~24,000 lines of Rust, 5 dependencies, MIT licensed. Build it yourself in one command. |
 
-![fastfm footprint: 3.2 MB exe, 7–11 MB RAM, 5 dependencies, zero telemetry](docs/footprint.png)
+![fastfm footprint: 3.57 MB exe (current main), 7–12 MB RAM, 5 dependencies, zero telemetry](docs/footprint.png)
 
 ![How fastfm touches your files: Recycle Bin delete, undo, lazy indexing, opt-in shell integration, no network](docs/safety.png)
 
@@ -71,19 +71,27 @@ Optional shell integration (Explorer context menu):
 
 ## Benchmarks
 
-Measured on the author's machine: Ryzen 7 9700X, 32 GB RAM, Gen4 SSD, Windows, elevated for $MFT access (normal use does not require administrator rights). Your numbers will differ — run `fastfm.exe --diag` and `fastfm.exe --bench-threads` to measure on your own system. Copy tests are 5-run medians; small-file copy depends heavily on the destination drive and antivirus, so both a system drive (C:) and a secondary drive (D:) are shown.
+Measured on the author's machine: Ryzen 7 9700X, 32 GB RAM, Gen4 SSD, Windows, elevated for $MFT access (normal use does not require administrator rights). Your numbers will differ — run `fastfm.exe --diag` and `fastfm.exe --bench-threads` to measure on your own system. Updated 2026-12-30 on main `199f6fa`, elevated (admin) on Grobi: `--diag` 17/17 passed; bench medians as noted per row (empty folder median of 5, 100k open median of 3). Earlier copy medians are kept and labeled as earlier; small-file copy depends heavily on the destination drive and antivirus.
 
 | Test | Result |
 | --- | --- |
-| Open folder with 100,000 files (cold start → data) | 70.8 ms |
-| Open folder with 100,000 files (warm) | 49.0 ms |
-| Directory scan of 100,000 entries | ~23 ms (172 syscalls) |
-| Sort 100,000 entries | ~1.6 ms |
-| Copy 10,000 × 4 KB files → D: (2 threads, median) | 0.80 s |
-| Copy 10,000 × 4 KB files → C: (2 threads, median) | 1.72 s |
-| MFT size index, 1.44M files | ~1.3–1.6 s (background) |
-| RAM at startup | 7–11 MB |
-| Binary size | 3.2 MB exe (1.53 MB x64 portable zip, 1.57 MB x64 MSI installer) |
+| Open empty folder (median of 5) | 0.02 ms |
+| Open folder with 100,000 files (median of 3) | 26.63 ms |
+| Directory scan of 100,000 entries | 26.32 ms |
+| Sort 100,000 entries | 0.31 ms |
+| Copy 10,000 × 4 KB files → D: (earlier, 2 threads, median) | 0.80 s |
+| Copy 10,000 × 4 KB files → C: (earlier, 2 threads, median) | 1.72 s |
+| Copy 10,000 × 4 KB files, C: Temp (4 threads, 2026-12-30) | 2.17 s |
+| Extract 10,000-file ZIP | 1.98 s |
+| Compress 10,000 files (16 threads) | 0.23 s |
+| Whole-PC MFT search index build (admin) | 1,689.9 ms, 1,552,390 entries |
+| MFT search query "test" / "beamng" | 7.05 ms (21,771 hits) / 1.65 ms (20 hits) |
+| Filter 100,000 entries | 0.82 ms |
+| NtQueryDirectoryFile, 5,000 entries (sync / parallel 8 threads) | 1.70 ms / 0.73 ms (6.87M entries/s) |
+| Sidebar render | 0.26 ms |
+| RAM, 100,000-file folder open | 8.80 MB private working set / 15.60 MB total |
+| RAM at startup (initial / final / peak, --diag) | 7.32 MB / 11.81 MB / 12.43 MB |
+| Binary size | 3.57 MB exe (current main; v0.1.2 downloads unchanged: 1.53 MB x64 portable zip, 1.57 MB x64 MSI installer) |
 
 Notes from tuning, for the curious:
 
@@ -101,7 +109,7 @@ its own hardware — sources and methodology are linked per project.
 
 | Project | Large folder | Memory | Small-file copy | Idle CPU |
 | --- | --- | --- | --- | --- |
-| **fastfm** | 100,000 files: **49 ms warm / 71 ms cold** | **7–11 MB** at startup | 10,000 × 4 KB: **0.80 s** (D:) / 1.72 s (C:), median | 0% |
+| **fastfm** | 100,000 files: **26.63 ms (median of 3)** | **7–12 MB** at startup; 8.80 MB private with 100k folder open | 10,000 × 4 KB: **0.80 s** earlier C: → D: / 2.17 s C: Temp 4T (D:) / 1.72 s (C:), median | 0% |
 | Windows File Explorer | Folder window: 420 ms ([WinRust's measurement](https://github.com/HuhDept/WinRust#benchmark)) | 366 MB (explorer.exe, same measurement) | 5,000 small files via Explorer's engine: 16.3 s (same measurement) | ~0% |
 | [WinRust](https://github.com/HuhDept/WinRust) | Folder window: 60 ms | 46 MB for the whole shell (4 processes) | 5,000 small files (~160 MB): 2.3 s | ~0% |
 | [Flux](https://github.com/nikgeneburn/Flux) | Enumerate 200,000 items: 53–98 ms | 53 MB (System32) / 92 MB (200k folder) | — | ~0% |
@@ -145,7 +153,7 @@ numbers yourself with `--diag` and `--bench`.
 - Built-in Recycle Bin: browse, restore selected/all, empty with live total size, delete permanently, safe double-click preview/open for recycled files and folders
 - Undo/redo, batch rename
 - Explorer context-menu integration (`--install-shell` / `--uninstall-shell`)
-- OLE drag & drop, shell associations, themes with DPI-aware rebuilds
+- OLE drag & drop, shell associations, themes with DPI-aware rebuilds, incl. Carbon theme with dynamic 3x3 sidebar swatch, dimmed extensions, mono metadata, inline size micro-bars, 10-segment drive meters, inset accent rails, hover-only tab close, and mono telemetry *(next release)*
 - Built-in diagnostics and benchmarks: `--diag`, `--bench`, `--bench-threads`
 
 More: [How fastfm works](docs/architecture.md) · [Keyboard shortcuts](docs/keyboard-shortcuts.md) · [Changelog](CHANGELOG.md)
@@ -165,7 +173,7 @@ No. There is no account, no telemetry, and no networking code in the source. Che
 Run `fastfm.exe --uninstall-shell` first. If you used the installer, uninstall fastfm from Windows Settings; if you used the portable ZIP, just delete the folder.
 
 **Something is slow or broken. What helps most?**
-Open an issue and paste the output of `fastfm.exe --diag | Out-Host`. It runs 16 self-checks and prints timings from your machine.
+Open an issue and paste the output of `fastfm.exe --diag | Out-Host`. It runs 17 self-checks and prints timings from your machine.
 
 ## Status
 
