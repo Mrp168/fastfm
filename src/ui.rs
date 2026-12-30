@@ -1139,19 +1139,6 @@ impl Tab {
     }
 }
 
-fn split_display_ext(name: &str, is_dir: bool) -> (&str, Option<&str>) {
-    if is_dir || name.ends_with('.') {
-        return (name, None);
-    }
-    let Some(dot) = name.rfind('.') else {
-        return (name, None);
-    };
-    if dot == 0 {
-        return (name, None);
-    }
-    (&name[..dot], Some(&name[dot..]))
-}
-
 fn split_display_ext_u16(name: &[u16], is_dir: bool) -> (&[u16], Option<&[u16]>) {
     if is_dir || name.last() == Some(&(b'.' as u16)) {
         return (name, None);
@@ -10853,16 +10840,6 @@ mod tests {
     fn test_shell_execute_info_size() {
         let expected = if std::mem::size_of::<usize>() == 8 { 112 } else { 60 };
         assert_eq!(std::mem::size_of::<ShellExecuteInfoW>(), expected);
-    }
-
-    #[test]
-    fn test_display_extensions() {
-        assert_eq!(split_display_ext("report.pdf", false), ("report", Some(".pdf")));
-        assert_eq!(split_display_ext("archive.tar.gz", false), ("archive.tar", Some(".gz")));
-        assert_eq!(split_display_ext("v0.1.3", true), ("v0.1.3", None));
-        assert_eq!(split_display_ext(".gitignore", false), (".gitignore", None));
-        assert_eq!(split_display_ext(".env.local", false), (".env", Some(".local")));
-        assert_eq!(split_display_ext("foo.", false), ("foo.", None));
     }
 
     #[test]
