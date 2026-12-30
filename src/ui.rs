@@ -7014,16 +7014,14 @@ unsafe fn draw_file_pane(
                 },
             );
             let name_right_px = size_left_px - pad8;
-            let (stem, ext) = split_display_ext_u16(name, is_dir);
-            if !is_cut {
-                if let Some(ext) = ext {
+            let (stem, ext) = if is_cut {
+                (name, None)
+            } else {
+                split_display_ext_u16(name, is_dir)
+            };
+            if let Some(ext) = ext {
                 let mut stem_size = GdiSize::default();
-                GetTextExtentPoint32W(
-                    dc,
-                    stem.as_ptr(),
-                    stem.len() as i32,
-                    &mut stem_size,
-                );
+                GetTextExtentPoint32W(dc, stem.as_ptr(), stem.len() as i32, &mut stem_size);
                 if name_right_px - name_left_px >= stem_size.cx + pad4 {
                     draw_text(dc, stem, name_left_px, y1, name_right_px, y2, DT_BASE | DT_LEFT);
                     SetTextColor(dc, gdi.colors.muted);
@@ -7039,9 +7037,6 @@ unsafe fn draw_file_pane(
                 } else {
                     draw_text(dc, name, name_left_px, y1, name_right_px, y2, DT_BASE | DT_LEFT);
                 }
-            } else {
-                draw_text(dc, name, name_left_px, y1, name_right_px, y2, DT_BASE | DT_LEFT);
-            }
             } else {
                 draw_text(dc, name, name_left_px, y1, name_right_px, y2, DT_BASE | DT_LEFT);
             }
