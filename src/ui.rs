@@ -1069,7 +1069,7 @@ struct Tab {
     scroll_target_px: f32,
     pending_scan: bool,
     pending_gen: u64,
-    last_scan_ms: f64,
+    last_scan_ms: Option<f32>,
     last_sort_ms: f64,
     last_syscalls: u64,
     is_zip: bool,
@@ -1105,7 +1105,7 @@ impl Tab {
             scroll_target_px: 0.0,
             pending_scan: true,
             pending_gen: 0,
-            last_scan_ms: 0.0,
+            last_scan_ms: None,
             last_sort_ms: 0.0,
             last_syscalls: 0,
             is_zip: false,
@@ -1157,6 +1157,20 @@ fn file_size_bar_width(size: u64, max_size: u64, max_px: i32) -> i32 {
         return 0;
     }
     (((size as f64 / max_size as f64) * max_px as f64).round() as i32).clamp(1, max_px)
+}
+
+fn drive_meter_segments(used_ratio: f32) -> (usize, u8) {
+    if used_ratio.is_nan() || used_ratio <= 0.0 {
+        return (0, 0);
+    }
+    let filled = (used_ratio.clamp(0.0, 1.0) * 10.0).round() as usize;
+    let severity = if used_ratio >= 0.90 { 2 } else if used_ratio >= 0.80 { 1 } else { 0 };
+    (filled.clamp(1, 10), severity)
+}
+
+fn format_scan_ms(ms: f32) -> String {
+    let ms = if ms.is_nan() || ms < 0.0 { 0.0 } else { ms };
+    if ms < 0.1 { "<0.1 ms".to_string() } else if ms < 10.0 { format!("{ms:.1} ms") } else { format!("{:.0} ms", ms.round()) }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -4150,7 +4164,7 @@ impl AppState {
                         t.sel.select_only(0, &t.listing.view);
                     }
 
-                    t.last_scan_ms = payload.scan_ms;
+                    t.last_scan_ms = Some(payload.scan_ms as f32);
                     t.last_sort_ms = payload.sort_ms;
                     t.last_syscalls = payload.syscalls;
                     t.is_zip = payload.is_zip;
@@ -5272,8 +5286,8 @@ impl AppState {
                 "Live"
             };
             right = format!(
-                "{:.1} ms  \u{00B7}  {:.1} MB  \u{00B7}  {}  \u{00B7}  {}",
-                tab.last_scan_ms, self.last_ram_mb, mode, self.config.theme_name
+                "{}  \u{00B7}  {:.1} MB  \u{00B7}  {}  \u{00B7}  {}",
+                tab.last_scan_ms.map(format_scan_ms).unwrap_or_else(|| "<0.1 ms".to_string()), self.last_ram_mb, mode, self.config.theme_name
             );
             if shown == total {
                 format!("{total} items{sel_part}{recycle_orig}")
@@ -5374,6 +5388,8 @@ impl AppState {
                     draw_round_box(dc, tx1, ty1, tx2, ty2, r_pill, gdi.br_select, gdi.pen_accent);
                 } else if is_active {
                     fill_round_rect(dc, tx1, ty1, tx2, ty2, r_pill, gdi.br_surface);
+                    let inset = (r_pill / 2).max(s_px(2.0, scale));
+                    fill_rect(dc, tx1 + inset, ty1, tx2 - inset, ty1 + s_px(2.0, scale).max(2), gdi.br_accent);
                 } else if self.hovered_tab == Some(i) {
                     fill_round_rect(dc, tx1, ty1, tx2, ty2, r_pill, gdi.br_hover);
                 }
@@ -5389,7 +5405,7 @@ impl AppState {
                     ty2,
                     DT_BASE | DT_LEFT,
                 );
-                if self.tabs.len() > 1 {
+                if self.tabs.len() > 1 && (is_active || self.hovered_tab == Some(i) || self.hovered_toolbar == ToolbarHover::TabClose(i)) {
                     let cx1 = tx2 - s_px(22.0, scale);
                     let cx2 = tx2 - s_px(4.0, scale);
                     let cy1 = ty1 + s_px(4.0, scale);
@@ -5870,15 +5886,8 @@ impl AppState {
                             draw_round_box(dc, sb_x1, y1 + 1, sb_x2, y2 - 1, r_pill, gdi.br_select, gdi.pen_accent);
                         } else if active {
                             fill_round_rect(dc, sb_x1, y1 + 1, sb_x2, y2 - 1, r_pill, gdi.br_select);
-                            fill_round_rect(
-                                dc,
-                                sb_x1,
-                                y1 + s_px(6.0, scale),
-                                sb_x1 + s_px(3.0, scale).max(2),
-                                y2 - s_px(6.0, scale),
-                                2,
-                                gdi.br_accent,
-                            );
+                            let rail_pad = s_px(3.0, scale).max(2);
+                            fill_rect(dc, sb_x1, y1 + rail_pad, sb_x1 + s_px(2.0, scale).max(2), y2 - rail_pad, gdi.br_accent);
                         } else if hovered {
                             fill_round_rect(dc, sb_x1, y1 + 1, sb_x2, y2 - 1, r_pill, gdi.br_hover);
                         }
@@ -5981,15 +5990,8 @@ impl AppState {
                             draw_round_box(dc, sb_x1, y1 + 1, sb_x2, y2 - 2, r_pill, gdi.br_select, gdi.pen_accent);
                         } else if active {
                             fill_round_rect(dc, sb_x1, y1 + 1, sb_x2, y2 - 2, r_pill, gdi.br_select);
-                            fill_round_rect(
-                                dc,
-                                sb_x1,
-                                y1 + s_px(7.0, scale),
-                                sb_x1 + s_px(3.0, scale).max(2),
-                                y2 - s_px(8.0, scale),
-                                2,
-                                gdi.br_accent,
-                            );
+                            let rail_pad = s_px(4.0, scale).max(3);
+                            fill_rect(dc, sb_x1, y1 + rail_pad, sb_x1 + s_px(2.0, scale).max(2), y2 - rail_pad - 1, gdi.br_accent);
                         } else if hovered {
                             fill_round_rect(dc, sb_x1, y1 + 1, sb_x2, y2 - 2, r_pill, gdi.br_hover);
                         }
@@ -6027,22 +6029,20 @@ impl AppState {
                             s_px(cy + 34.0, scale),
                             DT_BASE | DT_LEFT,
                         );
-                        // Rounded 3px capacity bar
+                        // Crisp ten-segment capacity meter
                         let bx1 = s_px(16.0, scale);
                         let bx2 = sb_x2 - s_px(8.0, scale);
                         let by1 = s_px(cy + 35.0, scale);
                         let by2 = by1 + s_px(3.5, scale).max(3);
-                        fill_round_rect(dc, bx1, by1, bx2, by2, 2, gdi.br_bar_track);
-                        let fill_w = ((bx2 - bx1) as f32 * d.used_ratio).round() as i32;
-                        let bar_br = if d.used_ratio >= 0.90 {
-                            gdi.br_danger
-                        } else if d.used_ratio >= 0.80 {
-                            gdi.br_warn
-                        } else {
-                            gdi.br_accent
-                        };
-                        if fill_w > 0 {
-                            fill_round_rect(dc, bx1, by1, (bx1 + fill_w).min(bx2), by2, 2, bar_br);
+                        let gap = s_px(2.0, scale).max(1);
+                        let (filled, severity) = drive_meter_segments(d.used_ratio);
+                        let avail = (bx2 - bx1 - gap * 9).max(10);
+                        let bar_br = match severity { 2 => gdi.br_danger, 1 => gdi.br_warn, _ => gdi.br_accent };
+                        for seg in 0..10 {
+                            let s = seg as i32;
+                            let x1 = bx1 + (avail * s) / 10 + s * gap;
+                            let x2 = (bx1 + (avail * (s + 1)) / 10 + s * gap).max(x1 + 1).min(bx2);
+                            fill_rect(dc, x1, by1, x2, by2, if seg < filled { bar_br } else { gdi.br_bar_track });
                         }
                         cy += SIDEBAR_DRIVE_H;
                     }
@@ -6321,7 +6321,7 @@ impl AppState {
             let pad_sb = s_px(14.0, scale);
             let mut left_r = px_w - pad_sb;
             if !self.status_right_utf16.is_empty() {
-                SelectObject(dc, gdi.font_small);
+                SelectObject(dc, gdi.font_mono);
                 let mut rsz = GdiSize::default();
                 GetTextExtentPoint32W(
                     dc,
@@ -6340,6 +6340,7 @@ impl AppState {
                     px_h,
                     DT_BASE | DT_RIGHT,
                 );
+                SelectObject(dc, gdi.font_small);
                 left_r = (rx1 - s_px(12.0, scale)).max(pad_sb + 40);
             }
             Self::paint_preview_pane(gdi, &self.preview_data, self.preview_scroll, dc, scale, right_bounds.1, _w, body_top, list_bot, false);
@@ -6422,7 +6423,7 @@ impl AppState {
             );
             println!(
                 "t=0 NtQuery scan / sort  : {:>7.2} ms / {:.2} ms",
-                self.tab().last_scan_ms,
+                self.tab().last_scan_ms.unwrap_or(0.0),
                 self.tab().last_sort_ms
             );
             println!("First data frame draw    : {:>7.2} ms", self.last_render_ms);
@@ -10862,6 +10863,26 @@ mod tests {
         assert_eq!(file_size_bar_width(100, 100, 40), 40);
         assert_eq!(file_size_bar_width(50, 100, 40), 20);
         assert!(file_size_bar_width(1, 1_000_000, 40) >= 1);
+    }
+
+    #[test]
+    fn test_drive_meter_segments() {
+        assert_eq!(drive_meter_segments(0.0), (0, 0));
+        assert_eq!(drive_meter_segments(0.02), (1, 0));
+        assert_eq!(drive_meter_segments(0.50), (5, 0));
+        assert_eq!(drive_meter_segments(0.79), (8, 0));
+        assert_eq!(drive_meter_segments(0.80), (8, 1));
+        assert_eq!(drive_meter_segments(0.90), (9, 2));
+        assert_eq!(drive_meter_segments(1.2), (10, 2));
+        assert_eq!(drive_meter_segments(f32::NAN), (0, 0));
+    }
+
+    #[test]
+    fn test_format_scan_ms() {
+        assert_eq!(format_scan_ms(0.04), "<0.1 ms");
+        assert_eq!(format_scan_ms(3.14), "3.1 ms");
+        assert_eq!(format_scan_ms(9.94), "9.9 ms");
+        assert_eq!(format_scan_ms(12.6), "13 ms");
     }
 
     #[test]
