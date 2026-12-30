@@ -8,7 +8,10 @@ All notable changes to fastfm are documented here. The format follows
 
 ### Added
 - Tab strip right-click context menu: Duplicate Tab, Reopen Closed Tab, Close Tab, Close Other Tabs, and Close Tabs to the Right
-- Carbon theme (neutral graphite, copper accent), in the `Ctrl+Shift+P` theme cycle
+- Carbon theme (neutral graphite, copper accent), in the `Ctrl+Shift+P` theme cycle, with a dynamic 3x3 theme swatch in the sidebar
+- Dimmed file extensions, mono metadata columns, and inline size micro-bars
+- 10-segment drive meters, inset accent rails, hover-only tab close, and mono telemetry
+
 
 ##  [0.1.2] - 2026-12-30
 
@@ -76,4 +79,8 @@ First public beta.
 ### Known limitations
 - Windows x64 only; unsigned binary (SmartScreen warning on first run)
 - Benchmarks measured on one machine; Recycle Bin speed not yet benchmarked
+
+ Dynamic 3x3 theme swatch in the sidebar
+- Dimmed file extensions, mono metadata columns, and inline size micro-bars
+- 10-segment drive meters, inset accent rails, hover-only tab close, and 
 
