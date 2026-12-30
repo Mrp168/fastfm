@@ -1076,6 +1076,7 @@ struct Tab {
     is_recycle: bool,
     recycle_meta: Vec<crate::recycle::RecycleItemMeta>,
     dir_size_state: Vec<u8>,
+    max_file_size: u64,
     pending_dir: Option<PathBuf>,
     pending_push_history: bool,
     pending_history_pos: Option<usize>,
@@ -1111,6 +1112,7 @@ impl Tab {
             is_recycle: false,
             recycle_meta: Vec::new(),
             dir_size_state: Vec::new(),
+            max_file_size: 0,
             pending_dir: None,
             pending_push_history: false,
             pending_history_pos: None,
@@ -1123,6 +1125,51 @@ impl Tab {
         self.dir_norm = norm_path(&dir);
         self.dir = dir;
     }
+
+    fn recompute_max_file_size(&mut self) {
+        self.max_file_size = self
+            .listing
+            .sizes
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !self.listing.is_dir(*i as u32))
+            .map(|(_, &size)| size)
+            .max()
+            .unwrap_or(0);
+    }
+}
+
+fn split_display_ext(name: &str, is_dir: bool) -> (&str, Option<&str>) {
+    if is_dir || name.ends_with('.') {
+        return (name, None);
+    }
+    let Some(dot) = name.rfind('.') else {
+        return (name, None);
+    };
+    if dot == 0 {
+        return (name, None);
+    }
+    (&name[..dot], Some(&name[dot..]))
+}
+
+fn split_display_ext_u16(name: &[u16], is_dir: bool) -> (&[u16], Option<&[u16]>) {
+    if is_dir || name.last() == Some(&(b'.' as u16)) {
+        return (name, None);
+    }
+    let Some(dot) = name.iter().rposition(|&ch| ch == b'.' as u16) else {
+        return (name, None);
+    };
+    if dot == 0 {
+        return (name, None);
+    }
+    (&name[..dot], Some(&name[dot..]))
+}
+
+fn file_size_bar_width(size: u64, max_size: u64, max_px: i32) -> i32 {
+    if size == 0 || max_size == 0 || max_px <= 0 {
+        return 0;
+    }
+    (((size as f64 / max_size as f64) * max_px as f64).round() as i32).clamp(1, max_px)
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -4028,6 +4075,7 @@ impl AppState {
 
                     let old = std::mem::replace(&mut t.listing, payload.listing);
                     self.worker.recycle(old);
+                    t.recompute_max_file_size();
                     t.set_dir_meta(res.dir.clone());
                     if let Some(target_pos) = t.pending_history_pos.take() {
                         if target_pos < t.history.len() {
@@ -6978,15 +7026,38 @@ unsafe fn draw_file_pane(
                     gdi.colors.text
                 },
             );
-            draw_text(
-                dc,
-                name,
-                name_left_px,
-                y1,
-                size_left_px - pad8,
-                y2,
-                DT_BASE | DT_LEFT,
-            );
+            let name_right_px = size_left_px - pad8;
+            let (stem, ext) = split_display_ext_u16(name, is_dir);
+            if !is_cut {
+                if let Some(ext) = ext {
+                let mut stem_size = GdiSize::default();
+                GetTextExtentPoint32W(
+                    dc,
+                    stem.as_ptr(),
+                    stem.len() as i32,
+                    &mut stem_size,
+                );
+                if name_right_px - name_left_px >= stem_size.cx + pad4 {
+                    draw_text(dc, stem, name_left_px, y1, name_right_px, y2, DT_BASE | DT_LEFT);
+                    SetTextColor(dc, gdi.colors.muted);
+                    draw_text(
+                        dc,
+                        ext,
+                        name_left_px + stem_size.cx,
+                        y1,
+                        name_right_px,
+                        y2,
+                        DT_BASE | DT_LEFT,
+                    );
+                } else {
+                    draw_text(dc, name, name_left_px, y1, name_right_px, y2, DT_BASE | DT_LEFT);
+                }
+            } else {
+                draw_text(dc, name, name_left_px, y1, name_right_px, y2, DT_BASE | DT_LEFT);
+            }
+            } else {
+                draw_text(dc, name, name_left_px, y1, name_right_px, y2, DT_BASE | DT_LEFT);
+            }
         }
 
         SelectObject(dc, gdi.font_mono);
@@ -7015,6 +7086,26 @@ unsafe fn draw_file_pane(
         } else {
             format_size_u16(*tab.listing.sizes.get_unchecked(idx as usize), &mut size_buf)
         };
+        if !is_dir {
+            let bar_w = file_size_bar_width(
+                *tab.listing.sizes.get_unchecked(idx as usize),
+                tab.max_file_size,
+                (date_left_px - size_left_px - pad12).max(0),
+            );
+            if bar_w > 0 {
+                let bar_h = s_px(2.0, scale).max(2);
+                let bar_bottom = y2 - pad2;
+                fill_rect(
+                    dc,
+                    date_left_px - pad12 - bar_w,
+                    bar_bottom - bar_h,
+                    date_left_px - pad12,
+                    bar_bottom,
+                    if is_sel { gdi.br_accent } else { gdi.br_border },
+                );
+            }
+        }
+
         draw_text(
             dc,
             &size_buf[..size_len],
@@ -7056,6 +7147,7 @@ unsafe fn draw_file_pane(
                 );
             }
         }
+        SelectObject(dc, gdi.font_ui);
     }
 
     SelectClipRgn(dc, std::ptr::null_mut());
@@ -10761,6 +10853,43 @@ mod tests {
     fn test_shell_execute_info_size() {
         let expected = if std::mem::size_of::<usize>() == 8 { 112 } else { 60 };
         assert_eq!(std::mem::size_of::<ShellExecuteInfoW>(), expected);
+    }
+
+    #[test]
+    fn test_display_extensions() {
+        assert_eq!(split_display_ext("report.pdf", false), ("report", Some(".pdf")));
+        assert_eq!(split_display_ext("archive.tar.gz", false), ("archive.tar", Some(".gz")));
+        assert_eq!(split_display_ext("v0.1.3", true), ("v0.1.3", None));
+        assert_eq!(split_display_ext(".gitignore", false), (".gitignore", None));
+        assert_eq!(split_display_ext(".env.local", false), (".env", Some(".local")));
+        assert_eq!(split_display_ext("foo.", false), ("foo.", None));
+    }
+
+    #[test]
+    fn test_display_extensions_u16() {
+        let cases = [
+            ("report.pdf", false, "report", Some(".pdf")),
+            ("archive.tar.gz", false, "archive.tar", Some(".gz")),
+            ("v0.1.3", true, "v0.1.3", None),
+            (".gitignore", false, ".gitignore", None),
+            (".env.local", false, ".env", Some(".local")),
+            ("foo.", false, "foo.", None),
+        ];
+        for (name, is_dir, stem, ext) in cases {
+            let name_w: Vec<u16> = name.encode_utf16().collect();
+            let (actual_stem, actual_ext) = split_display_ext_u16(&name_w, is_dir);
+            assert_eq!(String::from_utf16_lossy(actual_stem), stem);
+            assert_eq!(actual_ext.map(String::from_utf16_lossy), ext.map(String::from));
+        }
+    }
+
+    #[test]
+    fn test_file_size_bar_width() {
+        assert_eq!(file_size_bar_width(0, 100, 40), 0);
+        assert_eq!(file_size_bar_width(10, 0, 40), 0);
+        assert_eq!(file_size_bar_width(100, 100, 40), 40);
+        assert_eq!(file_size_bar_width(50, 100, 40), 20);
+        assert!(file_size_bar_width(1, 1_000_000, 40) >= 1);
     }
 
     #[test]
