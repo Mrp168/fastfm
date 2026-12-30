@@ -6,8 +6,17 @@ All notable changes to fastfm are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-30
+
 ### Added
-- Tab strip right-click context menu: Duplicate Tab, Reopen Closed Tab, Close Tab, Close Other Tabs, and Close Tabs to the Right
+- Unified 3-row command bar (`Ctrl+Shift+B` to toggle) with filter funnel, crisp sort arrows, GDI 2-pane split icon, and Delete button (`Shift+Click` for permanent delete)
+- Native tab strip right-click context menu: Duplicate Tab, Reopen Closed Tab, Close Tab, Close Other Tabs, and Close Tabs to the Right
+- Carbon theme preset and dynamic 3x3 theme swatch grid in Settings
+- 10-segment sidebar drive meters, inset accent rails, hover-only tab close buttons, dimmed file extensions, monospace metadata/telemetry, and inline size micro-bars
+
+### Fixed
+- Drag-and-drop and marquee selection visuals no longer stay stuck after cancelling via desktop right-click or losing mouse capture (`WM_CAPTURECHANGED`)
+- Hardened Windows 11 default file manager interception: resolves shell PIDLs (`IPersistFolder2`) for Taskbar/Start/Home/This PC/Gallery/Libraries/Recycle Bin, increases cold-start wait for Win11 XAML Explorer, hooks foregrounded windows and Explorer tabs, adds `opennewtab` registry verbs, and keeps Control Panel/Network/MTP devices passing through
 
 ##  [0.1.2] - 2026-12-30
 
