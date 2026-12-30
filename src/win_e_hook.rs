@@ -20,14 +20,16 @@ const WM_APP_LAUNCH_WINE: u32 = 0x8061;
 const WM_APP_EXPLORER_WINDOW: u32 = 0x8062;
 
 const EXPLORER_POLL_TIMER_ID: usize = 1;
-const EXPLORER_POLL_MS: u32 = 35;
+const EXPLORER_POLL_MS: u32 = 25;
 const EXPLORER_SELECT_WAIT_MS: u64 = 100;
-const EXPLORER_GIVEUP_MS: u64 = 550;
+const EXPLORER_GIVEUP_MS: u64 = 2500;
 
+const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
 const EVENT_OBJECT_CREATE: u32 = 0x8000;
 const EVENT_OBJECT_SHOW: u32 = 0x8002;
 const OBJID_WINDOW: i32 = 0;
 const CHILDID_SELF: i32 = 0;
+const GA_ROOT: u32 = 2;
 const WINEVENT_OUTOFCONTEXT: u32 = 0x0000;
 const WINEVENT_SKIPOWNPROCESS: u32 = 0x0002;
 
@@ -36,6 +38,7 @@ const CLSCTX_ALL: u32 = 0x17;
 const VT_DISPATCH: u16 = 9;
 const VT_UNKNOWN: u16 = 13;
 const SVGIO_SELECTION: u32 = 0x0000_0001;
+const SIGDN_DESKTOPABSOLUTEPARSING: u32 = 0x8002_8000;
 const SIGDN_FILESYSPATH: u32 = 0x8005_8000;
 
 const VK_SHIFT: i32 = 0x10;
@@ -49,6 +52,7 @@ const KEYEVENTF_KEYUP: u32 = 0x0002;
 const ASFW_ANY: u32 = 0xFFFF_FFFF;
 
 static HOOK_HWND: AtomicIsize = AtomicIsize::new(0);
+static FORCE_RECHECK_HWND: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static SWALLOW_E_UP: AtomicBool = AtomicBool::new(false);
 static LAST_TRIGGER_MS: AtomicU64 = AtomicU64::new(0);
 
@@ -114,6 +118,12 @@ const IID_ISHELL_ITEM_ARRAY: Guid = Guid {
     data2: 0x1F85,
     data3: 0x456F,
     data4: [0xA1, 0x9C, 0x48, 0x15, 0x9E, 0xFA, 0x85, 0x8B],
+};
+const IID_IPERSIST_FOLDER2: Guid = Guid {
+    data1: 0x1AC3_D9F0,
+    data2: 0x175C,
+    data3: 0x11D1,
+    data4: [0x95, 0xBE, 0x00, 0x60, 0x97, 0x97, 0xEA, 0x4F],
 };
 
 #[repr(C)]
@@ -269,6 +279,12 @@ extern "system" {
 }
 
 #[allow(non_snake_case, clashing_extern_declarations)]
+#[link(name = "shell32")]
+extern "system" {
+    fn SHGetNameFromIDList(pidl: *const c_void, sigdnName: u32, ppszName: *mut *mut u16) -> i32;
+}
+
+#[allow(non_snake_case, clashing_extern_declarations)]
 #[link(name = "user32")]
 extern "system" {
     fn RegisterClassExW(lpwcx: *const WndClassExW) -> u16;
@@ -320,6 +336,7 @@ extern "system" {
     ) -> *mut c_void;
     fn UnhookWinEvent(hWinEventHook: *mut c_void) -> i32;
     fn GetClassNameW(hWnd: *mut c_void, lpClassName: *mut u16, nMaxCount: i32) -> i32;
+    fn GetAncestor(hwnd: *mut c_void, gaFlags: u32) -> *mut c_void;
     fn IsWindow(hWnd: *mut c_void) -> i32;
     fn SetTimer(hWnd: *mut c_void, nIDEvent: usize, uElapse: u32, lpTimerFunc: *mut c_void)
         -> usize;
@@ -451,28 +468,126 @@ fn launch_or_focus_fastfm() {
     open_in_fastfm(&home, false);
 }
 
-fn is_cabinet_window(hwnd: *mut c_void) -> bool {
+fn has_window_class(hwnd: *mut c_void, target: &[u8]) -> bool {
     if hwnd.is_null() {
         return false;
     }
-    let mut buf = [0u16; 32];
+    let mut buf = [0u16; 40];
     let n = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
-    if n != 13 {
+    if n as usize != target.len() {
         return false;
     }
-    const CABINET: &[u8; 13] = b"CabinetWClass";
-    for i in 0..13 {
-        if buf[i] != CABINET[i] as u16 {
+    for i in 0..target.len() {
+        if buf[i] != target[i] as u16 {
             return false;
         }
     }
     true
 }
 
-struct ExplorerMatch {
-    folder_path: String,
-    selected_path: Option<String>,
-    wb_app: ComPtr,
+fn is_cabinet_window(hwnd: *mut c_void) -> bool {
+    has_window_class(hwnd, b"CabinetWClass")
+}
+
+fn is_shell_tab_window(hwnd: *mut c_void) -> bool {
+    has_window_class(hwnd, b"ShellTabWindowClass")
+}
+
+struct CoMem(*mut c_void);
+
+impl Drop for CoMem {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                CoTaskMemFree(self.0);
+            }
+        }
+    }
+}
+
+enum ExplorerProbe {
+    NotReady,
+    Redirect {
+        folder_path: String,
+        selected_path: Option<String>,
+        allow_select_wait: bool,
+        wb_app: ComPtr,
+        tab_count: usize,
+    },
+    Ignore,
+}
+
+unsafe fn query_view_folder_paths(wb_app: *mut c_void) -> Option<(Option<String>, Option<String>)> {
+    let sp = com_qi(wb_app, &IID_ISERVICE_PROVIDER)?;
+    let query_service: unsafe extern "system" fn(
+        *mut c_void,
+        *const Guid,
+        *const Guid,
+        *mut *mut c_void,
+    ) -> i32 = std::mem::transmute(vtable_fn(sp.as_ptr(), 3));
+
+    let mut sb_raw = std::ptr::null_mut();
+    if query_service(
+        sp.as_ptr(),
+        &SID_STOP_LEVEL_BROWSER,
+        &IID_ISHELL_BROWSER,
+        &mut sb_raw,
+    ) < 0
+        || sb_raw.is_null()
+    {
+        return None;
+    }
+    let sb = ComPtr(sb_raw);
+
+    let query_active_view: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32 =
+        std::mem::transmute(vtable_fn(sb.as_ptr(), 15));
+    let mut sv_raw = std::ptr::null_mut();
+    if query_active_view(sb.as_ptr(), &mut sv_raw) < 0 || sv_raw.is_null() {
+        return None;
+    }
+    let sv = ComPtr(sv_raw);
+
+    let fv = com_qi(sv.as_ptr(), &IID_IFOLDER_VIEW)?;
+    let get_folder: unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> i32 =
+        std::mem::transmute(vtable_fn(fv.as_ptr(), 5));
+    let mut pf2_raw = std::ptr::null_mut();
+    if get_folder(fv.as_ptr(), &IID_IPERSIST_FOLDER2, &mut pf2_raw) < 0 || pf2_raw.is_null() {
+        return None;
+    }
+    let pf2 = ComPtr(pf2_raw);
+
+    let get_cur_folder: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32 =
+        std::mem::transmute(vtable_fn(pf2.as_ptr(), 5));
+    let mut pidl_raw = std::ptr::null_mut();
+    if get_cur_folder(pf2.as_ptr(), &mut pidl_raw) < 0 || pidl_raw.is_null() {
+        return None;
+    }
+    let _pidl = CoMem(pidl_raw);
+
+    let mut fs_ptr = std::ptr::null_mut();
+    let fs_path = if SHGetNameFromIDList(pidl_raw, SIGDN_FILESYSPATH, &mut fs_ptr) >= 0
+        && !fs_ptr.is_null()
+    {
+        let _g = CoStr(fs_ptr);
+        let s = read_wide_z(fs_ptr);
+        if s.is_empty() { None } else { Some(s) }
+    } else {
+        None
+    };
+
+    let mut parse_ptr = std::ptr::null_mut();
+    let parse_name = if SHGetNameFromIDList(pidl_raw, SIGDN_DESKTOPABSOLUTEPARSING, &mut parse_ptr)
+        >= 0
+        && !parse_ptr.is_null()
+    {
+        let _g = CoStr(parse_ptr);
+        let s = read_wide_z(parse_ptr);
+        if s.is_empty() { None } else { Some(s) }
+    } else {
+        None
+    };
+
+    Some((fs_path, parse_name))
 }
 
 unsafe fn query_selected_item_path(wb_app: *mut c_void) -> Option<String> {
@@ -556,7 +671,7 @@ unsafe fn query_selected_item_path(wb_app: *mut c_void) -> Option<String> {
     }
 }
 
-unsafe fn query_explorer_window(target_hwnd: usize) -> Option<ExplorerMatch> {
+unsafe fn query_explorer_window(target_hwnd: usize) -> ExplorerProbe {
     let mut sw_raw = std::ptr::null_mut();
     let hr = CoCreateInstance(
         &CLSID_SHELL_WINDOWS,
@@ -566,7 +681,7 @@ unsafe fn query_explorer_window(target_hwnd: usize) -> Option<ExplorerMatch> {
         &mut sw_raw,
     );
     if hr < 0 || sw_raw.is_null() {
-        return None;
+        return ExplorerProbe::NotReady;
     }
     let sw = ComPtr(sw_raw);
 
@@ -574,14 +689,17 @@ unsafe fn query_explorer_window(target_hwnd: usize) -> Option<ExplorerMatch> {
         std::mem::transmute(vtable_fn(sw.as_ptr(), 9));
     let mut unk_raw = std::ptr::null_mut();
     if new_enum(sw.as_ptr(), &mut unk_raw) < 0 || unk_raw.is_null() {
-        return None;
+        return ExplorerProbe::NotReady;
     }
     let unk = ComPtr(unk_raw);
-    let enum_var = com_qi(unk.as_ptr(), &IID_IENUM_VARIANT)?;
+    let Some(enum_var) = com_qi(unk.as_ptr(), &IID_IENUM_VARIANT) else {
+        return ExplorerProbe::NotReady;
+    };
 
     let next_fn: unsafe extern "system" fn(*mut c_void, u32, *mut Variant, *mut u32) -> i32 =
         std::mem::transmute(vtable_fn(enum_var.as_ptr(), 3));
 
+    let mut matching_tabs: Vec<ComPtr> = Vec::new();
     loop {
         let mut var = Variant::default();
         let mut fetched = 0u32;
@@ -602,57 +720,100 @@ unsafe fn query_explorer_window(target_hwnd: usize) -> Option<ExplorerMatch> {
         let get_hwnd: unsafe extern "system" fn(*mut c_void, *mut isize) -> i32 =
             std::mem::transmute(vtable_fn(wb.as_ptr(), 37));
         let mut win_hwnd = 0isize;
-        if get_hwnd(wb.as_ptr(), &mut win_hwnd) < 0 || win_hwnd as usize != target_hwnd {
-            continue;
+        if get_hwnd(wb.as_ptr(), &mut win_hwnd) >= 0 && win_hwnd as usize == target_hwnd {
+            matching_tabs.push(wb);
         }
+    }
 
+    let tab_count = matching_tabs.len();
+    if tab_count == 0 {
+        return ExplorerProbe::NotReady;
+    }
+
+    let mut saw_explicit_ignore = false;
+
+    // Inspect newest tabs first so Win11 tabs added to an existing window are caught cleanly
+    for wb in matching_tabs.into_iter().rev() {
+        // 1. Fast path: file:// LocationURL
         let get_url: unsafe extern "system" fn(*mut c_void, *mut *mut u16) -> i32 =
             std::mem::transmute(vtable_fn(wb.as_ptr(), 30));
         let mut url_raw = std::ptr::null_mut();
-        if get_url(wb.as_ptr(), &mut url_raw) < 0 || url_raw.is_null() {
-            return None;
-        }
-        let _url_guard = Bstr(url_raw);
-        let url_str = read_wide_z(url_raw);
-        if !url_str
-            .get(..7)
-            .map(|p| p.eq_ignore_ascii_case("file://"))
-            .unwrap_or(false)
-        {
-            return None;
+        if get_url(wb.as_ptr(), &mut url_raw) >= 0 && !url_raw.is_null() {
+            let _url_guard = Bstr(url_raw);
+            let url_str = read_wide_z(url_raw);
+            if url_str
+                .get(..7)
+                .map(|p| p.eq_ignore_ascii_case("file://"))
+                .unwrap_or(false)
+            {
+                let mut path_buf = [0u16; 1024];
+                let mut path_len = path_buf.len() as u32;
+                if PathCreateFromUrlW(url_raw, path_buf.as_mut_ptr(), &mut path_len, 0) >= 0
+                    && path_len > 0
+                {
+                    let end = (path_len as usize).min(path_buf.len());
+                    let folder_path = String::from_utf16_lossy(&path_buf[..end])
+                        .trim_end_matches('\0')
+                        .to_string();
+                    if !folder_path.is_empty() && Path::new(&folder_path).exists() {
+                        let selected_path = query_selected_item_path(wb.as_ptr())
+                            .filter(|p| Path::new(p).exists());
+                        return ExplorerProbe::Redirect {
+                            folder_path,
+                            selected_path,
+                            allow_select_wait: true,
+                            wb_app: wb,
+                            tab_count,
+                        };
+                    }
+                }
+            }
         }
 
-        let mut path_buf = [0u16; 1024];
-        let mut path_len = path_buf.len() as u32;
-        if PathCreateFromUrlW(url_raw, path_buf.as_mut_ptr(), &mut path_len, 0) < 0
-            || path_len == 0
-        {
-            return None;
+        // 2. Shell PIDL path: catches Taskbar Explorer, Start Menu, Home, This PC, Quick Access,
+        //    Gallery, Libraries, Recycle Bin, and Known Folders where LocationURL is empty.
+        if let Some((fs_path, parse_name)) = query_view_folder_paths(wb.as_ptr()) {
+            if let Some(folder_path) = fs_path {
+                if Path::new(&folder_path).exists() {
+                    let selected_path = query_selected_item_path(wb.as_ptr())
+                        .filter(|p| Path::new(p).exists());
+                    return ExplorerProbe::Redirect {
+                        folder_path,
+                        selected_path,
+                        allow_select_wait: true,
+                        wb_app: wb,
+                        tab_count,
+                    };
+                }
+            }
+            if let Some(pn) = parse_name {
+                if let Some(mapped) = crate::shell_int::resolve_shell_namespace(&pn) {
+                    return ExplorerProbe::Redirect {
+                        folder_path: mapped,
+                        selected_path: None,
+                        allow_select_wait: false,
+                        wb_app: wb,
+                        tab_count,
+                    };
+                }
+                // Confirmed non-browsable virtual view (Control Panel, Network, MTP phone, etc.)
+                saw_explicit_ignore = true;
+            }
         }
-        let end = (path_len as usize).min(path_buf.len());
-        let folder_path = String::from_utf16_lossy(&path_buf[..end])
-            .trim_end_matches('\0')
-            .to_string();
-        if folder_path.is_empty() || !Path::new(&folder_path).exists() {
-            return None;
-        }
-
-        let selected_path = query_selected_item_path(wb.as_ptr())
-            .filter(|p| Path::new(p).exists());
-
-        return Some(ExplorerMatch {
-            folder_path,
-            selected_path,
-            wb_app: wb,
-        });
     }
-    None
+
+    if saw_explicit_ignore {
+        ExplorerProbe::Ignore
+    } else {
+        ExplorerProbe::NotReady
+    }
 }
 
-unsafe fn close_explorer_window(wb_app: &ComPtr, hwnd: usize) {
+unsafe fn close_explorer_window(wb_app: &ComPtr, hwnd: usize, tab_count: usize) {
     let quit_fn: unsafe extern "system" fn(*mut c_void) -> i32 =
         std::mem::transmute(vtable_fn(wb_app.as_ptr(), 32));
-    if quit_fn(wb_app.as_ptr()) < 0 {
+    let hr = quit_fn(wb_app.as_ptr());
+    if hr < 0 || tab_count <= 1 {
         PostMessageW(hwnd as *mut c_void, WM_CLOSE, 0, 0);
     }
 }
@@ -663,8 +824,13 @@ fn enqueue_explorer_window(hook_hwnd: *mut c_void, target_hwnd: usize) {
     EXPLORER_WATCHER.with(|cell| {
         let mut w = cell.borrow_mut();
         if w.handled.len() > 128 {
-            w.handled
-                .retain(|&h, &mut ts| unsafe { IsWindow(h as *mut c_void) != 0 } && now.saturating_sub(ts) < 60_000);
+            w.handled.retain(|&h, &mut ts| {
+                now.saturating_sub(ts) < 60_000 && unsafe { IsWindow(h as *mut c_void) != 0 }
+            });
+        }
+        if FORCE_RECHECK_HWND.load(Ordering::Relaxed) == target_hwnd {
+            FORCE_RECHECK_HWND.store(0, Ordering::Relaxed);
+            w.handled.remove(&target_hwnd);
         }
         if w.handled.contains_key(&target_hwnd) {
             return;
@@ -707,30 +873,49 @@ fn poll_pending_explorers(hook_hwnd: *mut c_void) {
             if unsafe { IsWindow(item.hwnd as *mut c_void) == 0 } {
                 continue;
             }
-            if let Some(m) = unsafe { query_explorer_window(item.hwnd) } {
-                if let Some(sel) = m.selected_path {
-                    unsafe {
-                        close_explorer_window(&m.wb_app, item.hwnd);
-                    }
-                    w.handled.insert(item.hwnd, now);
-                    redirects.push((sel, true));
-                } else {
-                    let first_url = *item.url_seen_ms.get_or_insert(now);
-                    if now.saturating_sub(first_url) >= EXPLORER_SELECT_WAIT_MS {
+            match unsafe { query_explorer_window(item.hwnd) } {
+                ExplorerProbe::Redirect {
+                    folder_path,
+                    selected_path,
+                    allow_select_wait,
+                    wb_app,
+                    tab_count,
+                } => {
+                    if let Some(sel) = selected_path {
                         unsafe {
-                            close_explorer_window(&m.wb_app, item.hwnd);
+                            close_explorer_window(&wb_app, item.hwnd, tab_count);
                         }
                         w.handled.insert(item.hwnd, now);
-                        redirects.push((m.folder_path, false));
+                        redirects.push((sel, true));
+                    } else if !allow_select_wait {
+                        unsafe {
+                            close_explorer_window(&wb_app, item.hwnd, tab_count);
+                        }
+                        w.handled.insert(item.hwnd, now);
+                        redirects.push((folder_path, false));
+                    } else {
+                        let first_url = *item.url_seen_ms.get_or_insert(now);
+                        if now.saturating_sub(first_url) >= EXPLORER_SELECT_WAIT_MS {
+                            unsafe {
+                                close_explorer_window(&wb_app, item.hwnd, tab_count);
+                            }
+                            w.handled.insert(item.hwnd, now);
+                            redirects.push((folder_path, false));
+                        } else {
+                            still_pending.push(item);
+                        }
+                    }
+                }
+                ExplorerProbe::Ignore => {
+                    w.handled.insert(item.hwnd, now);
+                }
+                ExplorerProbe::NotReady => {
+                    if now.saturating_sub(item.first_seen_ms) >= EXPLORER_GIVEUP_MS {
+                        w.handled.insert(item.hwnd, now);
                     } else {
                         still_pending.push(item);
                     }
                 }
-            } else if now.saturating_sub(item.first_seen_ms) >= EXPLORER_GIVEUP_MS {
-                // Virtual shell window (Control Panel, Recycle Bin, Network, This PC) -> leave alone
-                w.handled.insert(item.hwnd, now);
-            } else {
-                still_pending.push(item);
             }
         }
 
@@ -757,14 +942,28 @@ unsafe extern "system" fn win_event_proc(
     _event_thread: u32,
     _event_time: u32,
 ) {
+    let hook_hwnd = HOOK_HWND.load(Ordering::Relaxed) as *mut c_void;
+    if hook_hwnd.is_null() {
+        return;
+    }
+    if event == EVENT_SYSTEM_FOREGROUND {
+        if is_cabinet_window(hwnd) {
+            PostMessageW(hook_hwnd, WM_APP_EXPLORER_WINDOW, hwnd as usize, 0);
+        }
+        return;
+    }
     if (event == EVENT_OBJECT_SHOW || event == EVENT_OBJECT_CREATE)
         && id_object == OBJID_WINDOW
         && id_child == CHILDID_SELF
-        && is_cabinet_window(hwnd)
     {
-        let hook_hwnd = HOOK_HWND.load(Ordering::Relaxed) as *mut c_void;
-        if !hook_hwnd.is_null() {
+        if is_cabinet_window(hwnd) {
             PostMessageW(hook_hwnd, WM_APP_EXPLORER_WINDOW, hwnd as usize, 0);
+        } else if is_shell_tab_window(hwnd) {
+            let root = GetAncestor(hwnd, GA_ROOT);
+            if is_cabinet_window(root) {
+                FORCE_RECHECK_HWND.store(root as usize, Ordering::Relaxed);
+                PostMessageW(hook_hwnd, WM_APP_EXPLORER_WINDOW, root as usize, 0);
+            }
         }
     }
 }
@@ -907,6 +1106,15 @@ pub fn run_hook_loop() -> ! {
             0,
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
         );
+        let fg_hook = SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            std::ptr::null_mut(),
+            Some(win_event_proc),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        );
 
         let mut msg = std::mem::zeroed::<Msg>();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
@@ -914,6 +1122,9 @@ pub fn run_hook_loop() -> ! {
             DispatchMessageW(&msg);
         }
 
+        if !fg_hook.is_null() {
+            UnhookWinEvent(fg_hook);
+        }
         if !winevent_hook.is_null() {
             UnhookWinEvent(winevent_hook);
         }

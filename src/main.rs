@@ -255,7 +255,7 @@ fn main() {
 
     if args.iter().any(|a| a == "--msi-post-install") {
         let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("fastfm.exe"));
-        if shell_int::is_default_file_manager() {
+        if !args.iter().any(|a| a == "--diag") && shell_int::is_default_file_manager() {
             win_e_hook::restart_hook_daemon(&exe);
         }
         exit_cli(0);
@@ -362,6 +362,11 @@ fn main() {
     } else {
         dir
     };
+
+    if !args.iter().any(|a| a == "--diag") && shell_int::is_default_file_manager() {
+        let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("fastfm.exe"));
+        win_e_hook::start_hook_daemon(&exe);
+    }
 
     if let Err(e) = ui::run(&launch_arg) {
         eprintln!("fastfm error: {e}");

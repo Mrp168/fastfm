@@ -63,6 +63,7 @@ const TME_LEAVE: u32 = 0x0000_0002;
 const SEARCH_IDLE_MS: u32 = 300_000; // 5 minutes idle -> evict MFT index back to ~20 MB
 const WM_SETCURSOR: u32 = 0x0020;
 const WM_GETMINMAXINFO: u32 = 0x0024;
+const WM_CAPTURECHANGED: u32 = 0x0215;
 
 #[repr(C)]
 struct MinMaxInfo {
@@ -1783,21 +1784,33 @@ impl AppState {
         }
     }
 
-    fn cancel_active_drags(&mut self) {
+    fn cancel_active_drags(&mut self) -> bool {
+        self.cancel_active_drags_inner(true)
+    }
+
+    fn cancel_active_drags_inner(&mut self, release_capture: bool) -> bool {
         let mut changed = false;
+        let mut had_capture = false;
         if self.dragging_splitter != 0 {
             self.dragging_splitter = 0;
             changed = true;
+            had_capture = true;
         }
         if self.dragging_thumb {
             self.dragging_thumb = false;
             changed = true;
+            had_capture = true;
         }
         if self.dragging_sidebar_thumb {
             self.dragging_sidebar_thumb = false;
             changed = true;
+            had_capture = true;
         }
         if self.dragging_tab.take().is_some() {
+            changed = true;
+            had_capture = true;
+        }
+        if self.pending_drag.take().is_some() {
             changed = true;
         }
         if self.marquee.take().is_some() {
@@ -1805,13 +1818,24 @@ impl AppState {
                 KillTimer(self.hwnd.0, MARQUEE_TIMER_ID);
             }
             changed = true;
+            had_capture = true;
+        }
+        if self.drop_state.take().is_some() {
+            self.refresh_status_text();
+            changed = true;
         }
         if changed {
             unsafe {
-                ReleaseCapture();
+                if release_capture && had_capture {
+                    ReleaseCapture();
+                }
             }
             self.invalidate();
+            unsafe {
+                let _ = UpdateWindow(self.hwnd);
+            }
         }
+        changed
     }
 
     fn start_smooth_scroll(&mut self) {
@@ -7715,6 +7739,14 @@ unsafe fn start_drag_safe(ptr: *mut AppState) {
 
     // Re-acquire state safely after DoDragDrop's nested Win32 modal loop exits
     let state = &mut *ptr;
+    state.pending_drag = None;
+    let cleared_drag = state.cancel_active_drags_inner(false);
+    state.clear_hover_states();
+    if cleared_drag {
+        state.refresh_status_text();
+        state.invalidate();
+        let _ = UpdateWindow(state.hwnd);
+    }
     state.last_ram_mb = working_set_mb();
     let ms = t0.elapsed().as_secs_f64() * 1000.0;
 
@@ -8878,7 +8910,11 @@ unsafe extern "system" fn wndproc(
                 }
             } else if wparam.0 == MARQUEE_TIMER_ID {
                 if state.marquee.is_some() {
-                    state.update_marquee(true);
+                    if GetKeyState(0x01) >= 0 || GetKeyState(0x02) < 0 {
+                        state.cancel_active_drags();
+                    } else {
+                        state.update_marquee(true);
+                    }
                 } else {
                     KillTimer(hwnd.0, MARQUEE_TIMER_ID);
                 }
@@ -8896,6 +8932,12 @@ unsafe extern "system" fn wndproc(
 
         WM_CANCELMODE | WM_KILLFOCUS => {
             state.cancel_active_drags();
+            state.clear_hover_states();
+            LRESULT(0)
+        }
+
+        WM_CAPTURECHANGED => {
+            state.cancel_active_drags_inner(false);
             state.clear_hover_states();
             LRESULT(0)
         }
@@ -9085,11 +9127,8 @@ unsafe extern "system" fn wndproc(
                 return LRESULT(0);
             }
             if state.marquee.is_some() {
-                if (wparam.0 as u32 & MK_LBUTTON) == 0 {
-                    state.marquee = None;
-                    KillTimer(hwnd.0, MARQUEE_TIMER_ID);
-                    ReleaseCapture();
-                    state.invalidate();
+                if (wparam.0 as u32 & MK_LBUTTON) == 0 || (wparam.0 as u32 & 0x0002) != 0 {
+                    state.cancel_active_drags();
                 } else {
                     let pane_right = state.marquee.as_ref().unwrap().pane_right;
                     let (p_left, p_right) = state.pane_bounds_dip(pane_right);
@@ -9418,10 +9457,8 @@ unsafe extern "system" fn wndproc(
         }
 
         WM_RBUTTONDOWN => {
-            state.pending_drag = None;
-            if state.marquee.take().is_some() {
-                KillTimer(hwnd.0, MARQUEE_TIMER_ID);
-                ReleaseCapture();
+            if state.cancel_active_drags() {
+                return LRESULT(0);
             }
             let scale = state.dpi / 96.0;
             let x = (lparam.0 & 0xFFFF) as i16 as f32 / scale;

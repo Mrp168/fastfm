@@ -242,6 +242,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_resolve_shell_namespace_and_mtp_passthrough() {
+        assert_eq!(
+            resolve_shell_namespace("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}").as_deref(),
+            Some("C:\\")
+        );
+        assert!(resolve_shell_namespace("::{f874310e-b6b7-47dc-bc84-b9e6b38f5903}").is_some());
+        assert!(resolve_shell_namespace("shell:::{679f85cb-0220-4080-b29b-5540cc05aab6}").is_some());
+        assert!(resolve_shell_namespace("::{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}").is_some());
+        assert_eq!(
+            resolve_shell_namespace("::{645FF040-5081-101B-9F08-00AA002F954E}").as_deref(),
+            Some(crate::recycle::RECYCLE_BIN_PATH)
+        );
+        // Control Panel, Network, and MTP USB child devices must pass through to Explorer
+        assert!(resolve_shell_namespace("::{26EE0668-A00A-44D7-9371-BEB064C98683}").is_none());
+        assert!(resolve_shell_namespace("::{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}").is_none());
+        assert!(resolve_shell_namespace(
+            "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\\\\\?\\usb#vid_04e8&pid_6860"
+        )
+        .is_none());
+    }
+
+    #[test]
     fn test_copydata_roundtrip() {
         let (ok, detail) = run_shell_int_self_test();
         assert!(ok, "shell_int self-test failed: {detail}");
@@ -308,21 +330,24 @@ fn notify_shell_assoc_changed() {
 
 // Parent shell keys where HKLM ships (Default) = "none", which otherwise tells Windows
 // to skip our Directory/Drive/CLSID open commands and fall through to Folder (Explorer).
-const DEFAULT_FM_SHELL_ROOTS: [&str; 3] = [
+const DEFAULT_FM_SHELL_ROOTS: &[&str] = &[
     r"Software\Classes\Directory\shell",
     r"Software\Classes\Drive\shell",
     r"Software\Classes\LibraryFolder\shell",
 ];
 
-const DEFAULT_FM_CLSID_SHELL_ROOTS: [&str; 5] = [
+const DEFAULT_FM_CLSID_SHELL_ROOTS: &[&str] = &[
+    r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell",
     r"Software\Classes\CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\shell",
     r"Software\Classes\CLSID\{59031a47-3f72-44a7-89c5-5595fe6b30ee}\shell",
     r"Software\Classes\CLSID\{f874310e-b6b7-47dc-bc84-b9e6b38f5903}\shell",
     r"Software\Classes\CLSID\{679f85cb-0220-4080-b29b-5540cc05aab6}\shell",
     r"Software\Classes\CLSID\{645FF040-5081-101B-9F08-00AA002F954E}\shell",
+    r"Software\Classes\CLSID\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}\shell",
+    r"Software\Classes\CLSID\{031E4825-7B94-4dc3-B131-E946B44C8DD5}\shell",
 ];
 
-const DEFAULT_FM_CMD_KEYS: [&str; 11] = [
+const DEFAULT_FM_CMD_KEYS: &[&str] = &[
     r"Software\Classes\Directory\shell\open\command",
     r"Software\Classes\Directory\shell\explore\command",
     r"Software\Classes\Directory\shell\opennewwindow\command",
@@ -334,9 +359,10 @@ const DEFAULT_FM_CMD_KEYS: [&str; 11] = [
     r"Software\Classes\LibraryFolder\shell\open\command",
     r"Software\Classes\LibraryFolder\shell\explore\command",
     r"Software\Classes\LibraryFolder\shell\opennewwindow\command",
+    r"Software\Classes\LibraryFolder\shell\opennewtab\command",
 ];
 
-const DEFAULT_FM_VERB_KEYS: [&str; 11] = [
+const DEFAULT_FM_VERB_KEYS: &[&str] = &[
     r"Software\Classes\Directory\shell\open",
     r"Software\Classes\Directory\shell\explore",
     r"Software\Classes\Directory\shell\opennewwindow",
@@ -348,6 +374,7 @@ const DEFAULT_FM_VERB_KEYS: [&str; 11] = [
     r"Software\Classes\LibraryFolder\shell\open",
     r"Software\Classes\LibraryFolder\shell\explore",
     r"Software\Classes\LibraryFolder\shell\opennewwindow",
+    r"Software\Classes\LibraryFolder\shell\opennewtab",
 ];
 
 // Older versions wrote Folder\shell\* overrides, which also hijacked virtual shell items
@@ -380,16 +407,19 @@ fn cleanup_legacy_folder_keys() -> Result<(), String> {
 
 const WIN_E_CLSID_BASE: &str =
     r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}";
-const WIN_E_CMD_KEY: &str =
-    r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command";
-const WIN_E_OPEN_CMD_KEY: &str =
-    r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\open\command";
+const WIN_E_CMD_KEYS: &[&str] = &[
+    r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\open\command",
+    r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\explore\command",
+    r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command",
+    r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewtab\command",
+];
 const THIS_PC_CLSID_BASE: &str =
     r"Software\Classes\CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
-const THIS_PC_CMD_KEYS: [&str; 3] = [
+const THIS_PC_CMD_KEYS: &[&str] = &[
     r"Software\Classes\CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\shell\open\command",
     r"Software\Classes\CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\shell\explore\command",
     r"Software\Classes\CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\shell\opennewwindow\command",
+    r"Software\Classes\CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\shell\opennewtab\command",
 ];
 const USER_FILES_CLSID_BASE: &str =
     r"Software\Classes\CLSID\{59031a47-3f72-44a7-89c5-5595fe6b30ee}";
@@ -397,30 +427,48 @@ const HOME_CLSID_BASE: &str =
     r"Software\Classes\CLSID\{f874310e-b6b7-47dc-bc84-b9e6b38f5903}";
 const QUICK_ACCESS_CLSID_BASE: &str =
     r"Software\Classes\CLSID\{679f85cb-0220-4080-b29b-5540cc05aab6}";
-const PROFILE_CLSID_CMD_KEYS: [&str; 9] = [
+const GALLERY_CLSID_BASE: &str =
+    r"Software\Classes\CLSID\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}";
+const LIBRARIES_CLSID_BASE: &str =
+    r"Software\Classes\CLSID\{031E4825-7B94-4dc3-B131-E946B44C8DD5}";
+const PROFILE_CLSID_CMD_KEYS: &[&str] = &[
     r"Software\Classes\CLSID\{59031a47-3f72-44a7-89c5-5595fe6b30ee}\shell\open\command",
     r"Software\Classes\CLSID\{59031a47-3f72-44a7-89c5-5595fe6b30ee}\shell\explore\command",
     r"Software\Classes\CLSID\{59031a47-3f72-44a7-89c5-5595fe6b30ee}\shell\opennewwindow\command",
+    r"Software\Classes\CLSID\{59031a47-3f72-44a7-89c5-5595fe6b30ee}\shell\opennewtab\command",
     r"Software\Classes\CLSID\{f874310e-b6b7-47dc-bc84-b9e6b38f5903}\shell\open\command",
     r"Software\Classes\CLSID\{f874310e-b6b7-47dc-bc84-b9e6b38f5903}\shell\explore\command",
     r"Software\Classes\CLSID\{f874310e-b6b7-47dc-bc84-b9e6b38f5903}\shell\opennewwindow\command",
+    r"Software\Classes\CLSID\{f874310e-b6b7-47dc-bc84-b9e6b38f5903}\shell\opennewtab\command",
     r"Software\Classes\CLSID\{679f85cb-0220-4080-b29b-5540cc05aab6}\shell\open\command",
     r"Software\Classes\CLSID\{679f85cb-0220-4080-b29b-5540cc05aab6}\shell\explore\command",
     r"Software\Classes\CLSID\{679f85cb-0220-4080-b29b-5540cc05aab6}\shell\opennewwindow\command",
+    r"Software\Classes\CLSID\{679f85cb-0220-4080-b29b-5540cc05aab6}\shell\opennewtab\command",
+    r"Software\Classes\CLSID\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}\shell\open\command",
+    r"Software\Classes\CLSID\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}\shell\explore\command",
+    r"Software\Classes\CLSID\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}\shell\opennewwindow\command",
+    r"Software\Classes\CLSID\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}\shell\opennewtab\command",
+    r"Software\Classes\CLSID\{031E4825-7B94-4dc3-B131-E946B44C8DD5}\shell\open\command",
+    r"Software\Classes\CLSID\{031E4825-7B94-4dc3-B131-E946B44C8DD5}\shell\explore\command",
+    r"Software\Classes\CLSID\{031E4825-7B94-4dc3-B131-E946B44C8DD5}\shell\opennewwindow\command",
+    r"Software\Classes\CLSID\{031E4825-7B94-4dc3-B131-E946B44C8DD5}\shell\opennewtab\command",
 ];
 const RECYCLE_BIN_CLSID_BASE: &str =
     r"Software\Classes\CLSID\{645FF040-5081-101B-9F08-00AA002F954E}";
-const RECYCLE_BIN_CMD_KEYS: [&str; 3] = [
+const RECYCLE_BIN_CMD_KEYS: &[&str] = &[
     r"Software\Classes\CLSID\{645FF040-5081-101B-9F08-00AA002F954E}\shell\open\command",
     r"Software\Classes\CLSID\{645FF040-5081-101B-9F08-00AA002F954E}\shell\explore\command",
     r"Software\Classes\CLSID\{645FF040-5081-101B-9F08-00AA002F954E}\shell\opennewwindow\command",
+    r"Software\Classes\CLSID\{645FF040-5081-101B-9F08-00AA002F954E}\shell\opennewtab\command",
 ];
-const ALL_CLSID_BASES: [&str; 6] = [
+const ALL_CLSID_BASES: &[&str] = &[
     WIN_E_CLSID_BASE,
     THIS_PC_CLSID_BASE,
     USER_FILES_CLSID_BASE,
     HOME_CLSID_BASE,
     QUICK_ACCESS_CLSID_BASE,
+    GALLERY_CLSID_BASE,
+    LIBRARIES_CLSID_BASE,
     RECYCLE_BIN_CLSID_BASE,
 ];
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -468,7 +516,7 @@ pub fn install_default_file_manager(exe_path: &Path) -> Result<(), String> {
             .map_err(|e| format!("RegSetValue({key}\\DelegateExecute) failed: {e}"))?;
     }
 
-    for clsid_key in [WIN_E_CMD_KEY, WIN_E_OPEN_CMD_KEY] {
+    for clsid_key in WIN_E_CMD_KEYS {
         reg_set_sz(clsid_key, None, &win_e_cmd)
             .map_err(|e| format!("RegSetValue({clsid_key}) failed: {e}"))?;
         reg_set_sz(clsid_key, Some("DelegateExecute"), "")
@@ -539,52 +587,116 @@ pub fn uninstall_default_file_manager() -> Result<(), String> {
     Ok(())
 }
 
-/// Maps browsable Windows shell namespaces (This PC, User's Files, Home/Quick Access)
-/// to real filesystem paths so fastfm handles them directly instead of bouncing to Explorer.
+fn user_subdir_or_home(sub: &str) -> String {
+    let home = std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\".to_string());
+    if !sub.is_empty() {
+        let candidate = format!("{home}\\{sub}");
+        if Path::new(&candidate).exists() {
+            return candidate;
+        }
+    }
+    home
+}
+
+fn exact_shell_clsid(low: &str) -> Option<&str> {
+    let trimmed = low.trim_end_matches('\\');
+    // Never treat child paths like ::{20D04FE0-...}\\\?\usb#... (MTP phones) as the root CLSID
+    let rest = trimmed
+        .strip_prefix("shell:::")
+        .or_else(|| trimmed.strip_prefix("::"))
+        .unwrap_or(trimmed);
+    if rest.starts_with('{') && rest.ends_with('}') && !rest.contains('\\') {
+        Some(rest)
+    } else {
+        None
+    }
+}
+
+/// Maps browsable Windows shell namespaces (This PC, Home, Quick Access, Gallery, Libraries,
+/// Known Folders, Recycle Bin) to real filesystem paths while leaving Control Panel, Network,
+/// and MTP USB devices alone.
 pub fn resolve_shell_namespace(arg: &str) -> Option<String> {
     if crate::recycle::is_recycle_bin_str(arg) {
         return Some(crate::recycle::RECYCLE_BIN_PATH.to_string());
     }
     let low = arg.trim().trim_matches('"').to_ascii_lowercase();
-    if low.contains("{20d04fe0-3aea-1069-a2d8-08002b30309d}") || low == "shell:mycomputerfolder" {
+    let clsid = exact_shell_clsid(&low);
+
+    if clsid == Some("{20d04fe0-3aea-1069-a2d8-08002b30309d}") || low == "shell:mycomputerfolder" {
         return Some("C:\\".to_string());
     }
-    if low.contains("{59031a47-3f72-44a7-89c5-5595fe6b30ee}")
-        || low.contains("{f874310e-b6b7-47dc-bc84-b9e6b38f5903}")
-        || low.contains("{679f85cb-0220-4080-b29b-5540cc05aab6}")
-        || low == "shell:usersfilesfolder"
+    if matches!(
+        clsid,
+        Some(
+            "{59031a47-3f72-44a7-89c5-5595fe6b30ee}"
+                | "{f874310e-b6b7-47dc-bc84-b9e6b38f5903}"
+                | "{679f85cb-0220-4080-b29b-5540cc05aab6}"
+                | "{031e4825-7b94-4dc3-b131-e946b44c8dd5}"
+        )
+    ) || matches!(
+        low.as_str(),
+        "shell:usersfilesfolder" | "shell:home" | "shell:quickaccess" | "shell:libraries"
+    ) {
+        return Some(user_subdir_or_home(""));
+    }
+    if clsid == Some("{b4bfcc3a-db2c-424c-b029-7fe99a87c641}") || low == "shell:desktop" {
+        return Some(user_subdir_or_home("Desktop"));
+    }
+    if matches!(
+        clsid,
+        Some("{374de290-123f-4565-9164-39c4925e467b}" | "{088e3905-0323-4b02-9826-5d99428e115f}")
+    ) || low == "shell:downloads"
     {
-        return Some(std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\".to_string()));
+        return Some(user_subdir_or_home("Downloads"));
     }
-    if low == "shell:desktop" {
-        if let Ok(home) = std::env::var("USERPROFILE") {
-            return Some(format!("{home}\\Desktop"));
-        }
+    if matches!(
+        clsid,
+        Some(
+            "{fdd39ad0-238f-46af-adb4-6c85480369c7}"
+                | "{d3162b92-9365-467a-956b-92703aca08af}"
+                | "{7b0db17d-9cd2-4a93-9733-46cc89022e7c}"
+        )
+    ) || low == "shell:personal"
+        || low == "shell:documentslibrary"
+    {
+        return Some(user_subdir_or_home("Documents"));
     }
-    if low == "shell:downloads" {
-        if let Ok(home) = std::env::var("USERPROFILE") {
-            return Some(format!("{home}\\Downloads"));
-        }
+    if matches!(
+        clsid,
+        Some(
+            "{33e28130-4e1e-4676-835a-98395c3bc3bb}"
+                | "{0ddd015d-b06c-45d5-8c4c-f59713854639}"
+                | "{a990ae9f-a03b-4e80-94bc-9912d7504104}"
+                | "{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}"
+        )
+    ) || low == "shell:my pictures"
+        || low == "shell:pictureslibrary"
+    {
+        return Some(user_subdir_or_home("Pictures"));
     }
-    if low == "shell:personal" || low == "shell:documentslibrary" {
-        if let Ok(home) = std::env::var("USERPROFILE") {
-            return Some(format!("{home}\\Documents"));
-        }
+    if matches!(
+        clsid,
+        Some(
+            "{18989b1d-99b5-455b-841c-ab7c74e4ddfc}"
+                | "{35286a68-3c57-41a1-bbb1-0eae73d76c95}"
+                | "{491e922f-5643-4af4-a7eb-4e7a138d8174}"
+        )
+    ) || low == "shell:my video"
+        || low == "shell:videoslibrary"
+    {
+        return Some(user_subdir_or_home("Videos"));
     }
-    if low == "shell:my pictures" || low == "shell:pictureslibrary" {
-        if let Ok(home) = std::env::var("USERPROFILE") {
-            return Some(format!("{home}\\Pictures"));
-        }
-    }
-    if low == "shell:my video" || low == "shell:videoslibrary" {
-        if let Ok(home) = std::env::var("USERPROFILE") {
-            return Some(format!("{home}\\Videos"));
-        }
-    }
-    if low == "shell:my music" || low == "shell:musiclibrary" {
-        if let Ok(home) = std::env::var("USERPROFILE") {
-            return Some(format!("{home}\\Music"));
-        }
+    if matches!(
+        clsid,
+        Some(
+            "{4bd8d571-6d19-48d3-be97-422220080e43}"
+                | "{a0c69a99-21c8-4671-8703-7934162fcf1d}"
+                | "{2112ab0a-c86a-4ffe-a368-0de96e47012e}"
+        )
+    ) || low == "shell:my music"
+        || low == "shell:musiclibrary"
+    {
+        return Some(user_subdir_or_home("Music"));
     }
     None
 }
