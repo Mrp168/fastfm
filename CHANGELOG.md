@@ -80,7 +80,3 @@ First public beta.
 - Windows x64 only; unsigned binary (SmartScreen warning on first run)
 - Benchmarks measured on one machine; Recycle Bin speed not yet benchmarked
 
- Dynamic 3x3 theme swatch in the sidebar
-- Dimmed file extensions, mono metadata columns, and inline size micro-bars
-- 10-segment drive meters, inset accent rails, hover-only tab close, and 
-
