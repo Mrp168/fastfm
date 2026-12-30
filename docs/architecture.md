@@ -6,8 +6,8 @@ framework between the window and the disk, which is most of the point.
 ## The four engines
 
 **Listing.** Directory entries come from batched `NtQueryDirectoryFile` calls
-into a large buffer — a 100,000-entry folder scans in ~23 ms across 172
-syscalls, then sorts in ~1.6 ms. Icons and thumbnails load asynchronously
+into a large buffer — a 100,000-entry folder opens in 26.63 ms (median of 3, 2026-12-30; scan 26.32 ms) across 172
+syscalls, then sorts in 0.31 ms. Icons and thumbnails load asynchronously
 after the first frame, so the list is usable before it is pretty.
 
 **Live sync.** A USN journal watcher (`watcher.rs`) applies creates, renames
@@ -16,7 +16,7 @@ change in `--diag`. The folder on screen is never stale and never re-scanned
 wholesale.
 
 **Folder sizes.** Sizes come from an MFT index (`dirsize.rs`), built lazily
-per drive in the background (1.44M files in ~1.3–1.6 s on the test machine)
+per drive in the background (whole-PC index: 1,552,390 entries in 1,689.9 ms on the test machine, 2026-12-30)
 and evicted when idle, with a scoped cache for the folders you actually open.
 Raw $MFT access needs elevation; without it fastfm still runs normally.
 
@@ -47,6 +47,6 @@ Beyond the core modules: `recycle.rs` implements the built-in Recycle Bin (brows
 ## Verify it yourself
 
 ```powershell
-.\fastfm.exe --diag | Out-Host          # 16 self-checks + timings
+.\fastfm.exe --diag | Out-Host          # 17 self-checks + timings
 .\fastfm.exe --bench-threads | Out-Host # copy thread sweep on your drives
 ```
