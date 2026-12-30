@@ -1,7 +1,8 @@
 use std::fs;
 use std::path::PathBuf;
 
-pub const PRESETS: [&str; 8] = [
+pub const PRESETS: [&str; 9] = [
+    "carbon",
     "graphite",
     "paper",
     "obsidian",
@@ -278,6 +279,32 @@ impl AppConfig {
                     bar_track: rgb(0x29, 0x2E, 0x42),
                 },
             ),
+            "carbon" => (
+                "carbon",
+                true,
+                ThemeColors {
+                    tabbar: rgb(0x12, 0x12, 0x11),
+                    main: rgb(0x19, 0x19, 0x18),
+                    sidebar: rgb(0x15, 0x15, 0x14),
+                    surface: rgb(0x1F, 0x1F, 0x1D),
+                    input: rgb(0x14, 0x14, 0x13),
+                    hover: rgb(0x23, 0x23, 0x21),
+                    select: rgb(0x26, 0x2D, 0x33),
+                    danger_bg: rgb(0x34, 0x1F, 0x20),
+                    border: rgb(0x28, 0x28, 0x26),
+                    text: rgb(0xEA, 0xE8, 0xE3),
+                    text_cut: rgb(0x73, 0x71, 0x6C),
+                    muted: rgb(0x8A, 0x88, 0x82),
+                    accent: rgb(0x4E, 0xC4, 0xD6),
+                    warn: rgb(0xDD, 0xA8, 0x53),
+                    danger: rgb(0xD9, 0x62, 0x5E),
+                    dir: rgb(0xD4, 0xA9, 0x6A),
+                    zip: rgb(0x9A, 0x8A, 0xC9),
+                    thumb: rgb(0x38, 0x38, 0x35),
+                    thumb_active: rgb(0x52, 0x52, 0x4D),
+                    bar_track: rgb(0x24, 0x24, 0x22),
+                },
+            ),
             _ => (
                 "graphite",
                 true,
@@ -478,7 +505,7 @@ impl AppConfig {
         let pins_toml = format_toml_string_array("pinned_folders", &self.pinned_folders);
         let body = format!(
             "# fastfm configuration\n\
-             # Presets: graphite, paper, obsidian, windy, nord, monochrome, gruvbox, tokyo\n\
+             # Presets: carbon, graphite, paper, obsidian, windy, nord, monochrome, gruvbox, tokyo\n\
              # Press Ctrl+, for Settings, Ctrl+Shift+P to cycle themes, or F5 to reload.\n\n\
              # Appearance\n\
              theme = \"{}\"\n\
@@ -683,6 +710,19 @@ mod portable_tests {
 
         let _ = fs::remove_file(&marker);
         let _ = fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn test_carbon_preset_elevation_and_registration() {
+        assert!(PRESETS.contains(&"carbon"));
+        let cfg = AppConfig::from_preset("carbon");
+        assert_eq!(cfg.theme_name, "carbon");
+        assert!(cfg.is_dark);
+        assert_ne!(cfg.colors.tabbar, cfg.colors.sidebar);
+        assert_ne!(cfg.colors.sidebar, cfg.colors.main);
+        assert_ne!(cfg.colors.main, cfg.colors.surface);
+        assert_ne!(cfg.colors.input, cfg.colors.surface);
+        assert_ne!(cfg.colors.border, cfg.colors.select);
     }
 
     #[test]

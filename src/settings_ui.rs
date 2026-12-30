@@ -568,8 +568,8 @@ impl SettingsState {
             Category::Appearance => {
                 self.draw_section_header(mem_dc, cx, &mut y, cw, "Theme");
 
-                // 4x2 compact two-tone swatches
-                let cols = 4;
+                // 3x3 compact two-tone swatches
+                let cols = 3;
                 let gap = self.px(6.0);
                 let cell_w = (cw - gap * (cols - 1)) / cols;
                 let cell_h = self.px(30.0);
@@ -606,7 +606,8 @@ impl SettingsState {
                     );
                     self.hits.push(HitBox { id: cid, rc: brc });
                 }
-                y += 2 * (cell_h + gap) + self.px(12.0);
+                let rows = ((PRESETS.len() as i32) + cols - 1) / cols;
+                y += rows * (cell_h + gap) + self.px(12.0);
 
                 let cur_d = if self.cfg.row_height <= 25.0 { 0 } else if self.cfg.row_height >= 32.0 { 2 } else { 1 };
                 self.draw_segment_row(
