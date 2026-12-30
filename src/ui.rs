@@ -37,7 +37,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW,
     GetWindowLongPtrW, LoadCursorW, PostQuitMessage, RegisterClassExW, SetWindowLongPtrW,
     ShowWindow, TranslateMessage, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA,
-    IDC_ARROW, MSG, SW_SHOW, WM_CHAR, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK,
+    IDC_ARROW, MSG, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, WM_CHAR, WM_DESTROY,
+    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN,
     WM_RBUTTONUP, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW,
     WS_OVERLAPPEDWINDOW,
@@ -74,6 +75,23 @@ struct MinMaxInfo {
     pt_max_track_size: POINT,
 }
 const WM_COPYDATA: u32 = 0x004A;
+const WM_CLOSE_MSG: u32 = 0x0010;
+const WM_NCCALCSIZE: u32 = 0x0083;
+const WM_NCHITTEST: u32 = 0x0084;
+const SM_CXFRAME: i32 = 32;
+const SM_CYFRAME: i32 = 33;
+const SM_CXPADDEDBORDER: i32 = 92;
+const SWP_NOSIZE: u32 = 0x0001;
+const SWP_NOMOVE: u32 = 0x0002;
+const SWP_NOZORDER: u32 = 0x0004;
+const SWP_NOACTIVATE: u32 = 0x0010;
+const SWP_FRAMECHANGED: u32 = 0x0020;
+
+#[repr(C)]
+struct NcCalcSizeParams {
+    rgrc: [RECT; 3],
+    lppos: *mut c_void,
+}
 
 const TRANSPARENT: i32 = 1;
 const SRCCOPY: u32 = 0x00CC_0020;
@@ -210,8 +228,11 @@ fn parse_breadcrumbs(dir: &Path) -> Vec<(Vec<u16>, PathBuf)> {
     out
 }
 
-const TAB_BAR_H: f32 = 36.0;
-const TOP_BAR_H: f32 = 44.0;
+const TAB_BAR_H: f32 = 38.0;
+const TOP_BAR_H: f32 = 40.0;
+const CMD_BAR_H: f32 = 32.0;
+const CAPTION_BTN_W: f32 = 46.0;
+const CAPTION_AREA_W: f32 = CAPTION_BTN_W * 3.0;
 const HEADER_H: f32 = 28.0;
 const RECYCLE_BAR_H: f32 = 36.0;
 const STATUS_H: f32 = 26.0;
@@ -379,7 +400,6 @@ fn sort_tab_view(tab: &mut Tab) {
 }
 const FILTER_BOX_W: f32 = 190.0;
 const PC_BTN_W: f32 = 72.0;
-const SPLIT_BTN_W: f32 = 58.0;
 const SETTINGS_BTN_W: f32 = 30.0;
 const PANE_PATH_H: f32 = 24.0;
 const SEARCH_ROW_H: f32 = 38.0;
@@ -389,7 +409,7 @@ const VK_F7: u16 = 0x76;
 const VK_OEM_5: u16 = 0xDC;
 const MK_LBUTTON: u32 = 0x0001;
 const NAV_BTN_W: f32 = 28.0;
-const NAV_AREA_W: f32 = 102.0;
+const NAV_AREA_W: f32 = 132.0;
 
 // Colors loaded dynamically from AppConfig (src/config.rs)
 
@@ -534,6 +554,17 @@ extern "system" {
     fn GetGuiResources(hProcess: *mut c_void, uiFlags: u32) -> u32;
     fn AllowSetForegroundWindow(dwProcessId: u32) -> i32;
     fn TrackMouseEvent(lpEventTrack: *mut TrackMouseEventStruct) -> i32;
+    fn GetSystemMetricsForDpi(nIndex: i32, dpi: u32) -> i32;
+    fn IsZoomed(hwnd: *mut c_void) -> i32;
+    fn SetWindowPos(
+        hwnd: *mut c_void,
+        hwnd_after: *mut c_void,
+        x: i32,
+        y: i32,
+        cx: i32,
+        cy: i32,
+        flags: u32,
+    ) -> i32;
 }
 
 #[repr(C)]
@@ -1160,13 +1191,37 @@ fn file_size_bar_width(size: u64, max_size: u64, max_px: i32) -> i32 {
     (((size as f64 / max_size as f64) * max_px as f64).round() as i32).clamp(1, max_px)
 }
 
-fn drive_meter_segments(used_ratio: f32) -> (usize, u8) {
-    if used_ratio.is_nan() || used_ratio <= 0.0 {
-        return (0, 0);
+#[inline]
+fn chrome_body_top(show_command_bar: bool) -> f32 {
+    TAB_BAR_H + TOP_BAR_H + if show_command_bar { CMD_BAR_H } else { 0.0 }
+}
+
+#[inline]
+fn caption_btn_at(x: f32, y: f32, dip_w: f32) -> ToolbarHover {
+    if y < 0.0 || y >= TAB_BAR_H || x < dip_w - CAPTION_AREA_W || x > dip_w {
+        return ToolbarHover::None;
     }
-    let filled = (used_ratio.clamp(0.0, 1.0) * 10.0).round() as usize;
-    let severity = if used_ratio >= 0.90 { 2 } else if used_ratio >= 0.80 { 1 } else { 0 };
-    (filled.clamp(1, 10), severity)
+    let rel = x - (dip_w - CAPTION_AREA_W);
+    if rel < CAPTION_BTN_W {
+        ToolbarHover::WinMin
+    } else if rel < CAPTION_BTN_W * 2.0 {
+        ToolbarHover::WinMax
+    } else {
+        ToolbarHover::WinClose
+    }
+}
+
+#[inline]
+fn tab_icon_glyph(is_recycle: bool, is_zip: bool, dir: &Path) -> u16 {
+    if is_recycle {
+        0xE74D
+    } else if is_zip {
+        0xF012
+    } else if dir.parent().map(|p| p.as_os_str().is_empty()).unwrap_or(true) {
+        0xEDA2
+    } else {
+        0xE8B7
+    }
 }
 
 fn format_scan_ms(ms: f32) -> String {
@@ -1209,12 +1264,26 @@ enum ToolbarHover {
     NavBack,
     NavFwd,
     NavUp,
+    NavRefresh,
     NewTab,
     TabClose(usize),
+    WinMin,
+    WinMax,
+    WinClose,
     Breadcrumb(usize),
     PcSearch,
     Split,
+    Preview,
+    CmdBarToggle,
     Settings,
+    CmdNew,
+    CmdCut,
+    CmdCopy,
+    CmdPaste,
+    CmdRename,
+    CmdDelete,
+    CmdSort,
+    CmdTerminal,
     RecycleRestoreSel,
     RecycleRestoreAll,
     RecycleEmpty,
@@ -1649,6 +1718,7 @@ struct AppState {
     dragging_splitter: u8,
     hover_splitter: u8,
     show_preview: bool,
+    show_command_bar: bool,
     quick_look: bool,
     preview_scroll: usize,
     preview_w: f32,
@@ -2279,8 +2349,12 @@ impl AppState {
         TAB_BAR_H
     }
 
-    fn body_top(&self) -> f32 {
+    fn cmd_bar_top(&self) -> f32 {
         TAB_BAR_H + TOP_BAR_H
+    }
+
+    fn body_top(&self) -> f32 {
+        chrome_body_top(self.show_command_bar)
     }
 
     fn has_recycle_bar(&self) -> bool {
@@ -2454,7 +2528,7 @@ impl AppState {
     }
 
     fn splitter_hit(&self, x: f32, y: f32) -> u8 {
-        let top = TOP_BAR_H.min(self.pane_header_top());
+        let top = self.body_top();
         let bot = self.list_bottom();
         if y < top || y > bot {
             return 0;
@@ -2765,38 +2839,93 @@ impl AppState {
     }
 
     fn tab_width(&self) -> f32 {
-        let avail = (self.dip_w() - 48.0).max(120.0);
+        let avail = (self.dip_w() - CAPTION_AREA_W - 56.0).max(110.0);
         let n = self.tabs.len().max(1) as f32;
-        (avail / n).clamp(96.0, 200.0)
+        (avail / n).clamp(96.0, 210.0)
     }
 
-    fn settings_btn_rect_dip(&self) -> (f32, f32, f32, f32) {
+    fn cmd_toggle_rect_dip(&self) -> (f32, f32, f32, f32) {
+        if self.show_command_bar {
+            return (0.0, 0.0, 0.0, 0.0);
+        }
         let top = self.toolbar_top();
-        let w = self.dip_w();
+        let right = self.dip_w() - 10.0 - SETTINGS_BTN_W - 4.0;
         (
-            (w - SETTINGS_BTN_W - 10.0).max(NAV_AREA_W + 286.0),
-            top + 6.0,
-            w - 10.0,
-            top + TOP_BAR_H - 6.0,
-        )
-    }
-
-    fn split_btn_rect_dip(&self) -> (f32, f32, f32, f32) {
-        let top = self.toolbar_top();
-        let right = (self.dip_w() - SETTINGS_BTN_W - 16.0).max(NAV_AREA_W + 250.0);
-        (
-            (right - SPLIT_BTN_W).max(NAV_AREA_W + 210.0),
+            (right - 28.0).max(NAV_AREA_W + 150.0),
             top + 6.0,
             right,
             top + TOP_BAR_H - 6.0,
         )
     }
 
+    fn settings_btn_rect_dip(&self) -> (f32, f32, f32, f32) {
+        let w = self.dip_w();
+        if self.show_command_bar {
+            let ct = self.cmd_bar_top();
+            (w - 10.0 - SETTINGS_BTN_W, ct + 3.0, w - 10.0, ct + CMD_BAR_H - 3.0)
+        } else {
+            let top = self.toolbar_top();
+            (w - 10.0 - SETTINGS_BTN_W, top + 6.0, w - 10.0, top + TOP_BAR_H - 6.0)
+        }
+    }
+
+    fn cmd_terminal_rect_dip(&self) -> (f32, f32, f32, f32) {
+        let ct = self.cmd_bar_top();
+        let right = self.settings_btn_rect_dip().0 - 4.0;
+        (right - 30.0, ct + 3.0, right, ct + CMD_BAR_H - 3.0)
+    }
+
+    fn preview_btn_rect_dip(&self) -> (f32, f32, f32, f32) {
+        if self.show_command_bar {
+            let ct = self.cmd_bar_top();
+            let right = self.cmd_terminal_rect_dip().0 - 6.0;
+            (right - 84.0, ct + 3.0, right, ct + CMD_BAR_H - 3.0)
+        } else {
+            let top = self.toolbar_top();
+            let right = self.cmd_toggle_rect_dip().0 - 4.0;
+            (right - 30.0, top + 6.0, right, top + TOP_BAR_H - 6.0)
+        }
+    }
+
+    fn split_btn_rect_dip(&self) -> (f32, f32, f32, f32) {
+        if self.show_command_bar {
+            let ct = self.cmd_bar_top();
+            let right = self.preview_btn_rect_dip().0 - 6.0;
+            (right - 68.0, ct + 3.0, right, ct + CMD_BAR_H - 3.0)
+        } else {
+            let top = self.toolbar_top();
+            let right = self.preview_btn_rect_dip().0 - 4.0;
+            (right - 30.0, top + 6.0, right, top + TOP_BAR_H - 6.0)
+        }
+    }
+
     fn pc_btn_rect_dip(&self) -> (f32, f32, f32, f32) {
         let top = self.toolbar_top();
-        let right = (self.dip_w() - SPLIT_BTN_W - SETTINGS_BTN_W - 22.0).max(NAV_AREA_W + 180.0);
+        if self.show_command_bar {
+            let right = self.dip_w() - 10.0;
+            (
+                (right - PC_BTN_W).max(NAV_AREA_W + 160.0),
+                top + 6.0,
+                right,
+                top + TOP_BAR_H - 6.0,
+            )
+        } else {
+            let right = self.split_btn_rect_dip().0 - 4.0;
+            (
+                (right - 30.0).max(NAV_AREA_W + 160.0),
+                top + 6.0,
+                right,
+                top + TOP_BAR_H - 6.0,
+            )
+        }
+    }
+
+    fn filter_rect_dip(&self) -> (f32, f32, f32, f32) {
+        let top = self.toolbar_top();
+        let right = (self.pc_btn_rect_dip().0 - 8.0).max(NAV_AREA_W + 120.0);
+        let fw = FILTER_BOX_W.min((right - NAV_AREA_W - 110.0).max(96.0));
         (
-            (right - PC_BTN_W).max(NAV_AREA_W + 140.0),
+            (right - fw).max(NAV_AREA_W + 100.0),
             top + 6.0,
             right,
             top + TOP_BAR_H - 6.0,
@@ -2805,21 +2934,56 @@ impl AppState {
 
     fn addr_rect_dip(&self) -> (f32, f32, f32, f32) {
         let top = self.toolbar_top();
-        let right = (self.dip_w() - FILTER_BOX_W - PC_BTN_W - SPLIT_BTN_W - SETTINGS_BTN_W - 38.0)
-            .max(NAV_AREA_W + 100.0);
+        let right = (self.filter_rect_dip().0 - 8.0).max(NAV_AREA_W + 100.0);
         (NAV_AREA_W, top + 6.0, right, top + TOP_BAR_H - 6.0)
     }
 
-    fn filter_rect_dip(&self) -> (f32, f32, f32, f32) {
-        let top = self.toolbar_top();
-        let right =
-            (self.dip_w() - PC_BTN_W - SPLIT_BTN_W - SETTINGS_BTN_W - 28.0).max(NAV_AREA_W + 130.0);
-        (
-            (right - FILTER_BOX_W).max(NAV_AREA_W + 110.0),
-            top + 6.0,
-            right,
-            top + TOP_BAR_H - 6.0,
-        )
+    fn cmd_left_rects_dip(&self) -> [(ToolbarHover, (f32, f32, f32, f32)); 7] {
+        let ct = self.cmd_bar_top();
+        let y1 = ct + 3.0;
+        let y2 = ct + CMD_BAR_H - 3.0;
+        [
+            (ToolbarHover::CmdNew, (10.0, y1, 76.0, y2)),
+            (ToolbarHover::CmdCut, (88.0, y1, 118.0, y2)),
+            (ToolbarHover::CmdCopy, (120.0, y1, 150.0, y2)),
+            (ToolbarHover::CmdPaste, (152.0, y1, 182.0, y2)),
+            (ToolbarHover::CmdRename, (184.0, y1, 214.0, y2)),
+            (ToolbarHover::CmdDelete, (216.0, y1, 246.0, y2)),
+            (ToolbarHover::CmdSort, (258.0, y1, 356.0, y2)),
+        ]
+    }
+
+    fn toggle_preview(&mut self) {
+        self.show_preview = !self.show_preview;
+        self.preview_req_path = None;
+        if self.show_preview {
+            self.sync_preview_selection();
+        } else {
+            self.preview_worker.cancel();
+        }
+        self.invalidate();
+    }
+
+    fn toggle_command_bar(&mut self) {
+        self.show_command_bar = !self.show_command_bar;
+        self.config.show_command_bar = self.show_command_bar;
+        let _ = self.config.save();
+        self.status_flash = Some(if self.show_command_bar {
+            "Chrome: 3-row command bar (Ctrl+Shift+B to switch)".into()
+        } else {
+            "Chrome: 2-row compact (Ctrl+Shift+B to switch)".into()
+        });
+        self.clamp_scroll();
+        self.invalidate();
+    }
+
+    fn cycle_sort(&mut self) {
+        let next = match self.tab().sort_key {
+            SortKey::Name => SortKey::Modified,
+            SortKey::Modified => SortKey::Size,
+            SortKey::Size | SortKey::OriginalLocation => SortKey::Name,
+        };
+        self.toggle_sort(next);
     }
 
     fn search_card_rect_dip(&self) -> (f32, f32, f32, f32) {
@@ -5368,7 +5532,14 @@ impl AppState {
         let (fl, ft, fr, fb) = self.filter_rect_dip();
         let (pl, pt, pr, pb) = self.pc_btn_rect_dip();
         let (sl, st, sr, sb) = self.split_btn_rect_dip();
+        let (pvl, pvt, pvr, pvb) = self.preview_btn_rect_dip();
+        let (ctl, ctt, ctr, ctb) = self.cmd_toggle_rect_dip();
         let (gl, gt, gr, gb) = self.settings_btn_rect_dip();
+        let (tml, tmt, tmr, tmb) = self.cmd_terminal_rect_dip();
+        let cmd_left_rects = self.cmd_left_rects_dip();
+        let cmd_bar_top = self.cmd_bar_top();
+        let show_cmd_bar = self.show_command_bar;
+        let show_preview = self.show_preview;
         let search_card = self.search_card_rect_dip();
         let tab_w = self.tab_width();
 
@@ -5390,14 +5561,15 @@ impl AppState {
 
             fill_rect(dc, 0, 0, px_w, px_h, gdi.br_main);
 
-            // --- 1. Native Rounded Tab Strip ---
+            // --- 1. Native Integrated Titlebar + Seated Tabs + Caption Controls ---
             let tab_bar_px = s_px(TAB_BAR_H, scale);
             fill_rect(dc, 0, 0, px_w, tab_bar_px, gdi.br_tabbar);
+            let mut active_tab_span: Option<(i32, i32)> = None;
             for (i, t) in self.tabs.iter().enumerate() {
                 let tx1 = s_px(6.0 + i as f32 * (tab_w + 4.0), scale);
                 let tx2 = s_px(6.0 + i as f32 * (tab_w + 4.0) + tab_w, scale);
                 let ty1 = s_px(5.0, scale);
-                let ty2 = tab_bar_px - s_px(3.0, scale);
+                let ty2 = tab_bar_px;
                 let is_active = i == self.active_tab;
                 let is_drop_tab = self
                     .drop_state
@@ -5409,21 +5581,41 @@ impl AppState {
                     .map(|(di, _, moved)| moved && di == i)
                     .unwrap_or(false);
                 if is_drop_tab || is_drag_tab {
-                    draw_round_box(dc, tx1, ty1, tx2, ty2, r_pill, gdi.br_select, gdi.pen_accent);
+                    draw_round_box(dc, tx1, ty1, tx2, ty2 - s_px(2.0, scale), r_pill, gdi.br_select, gdi.pen_accent);
                 } else if is_active {
+                    active_tab_span = Some((tx1, tx2));
                     fill_round_rect(dc, tx1, ty1, tx2, ty2, r_pill, gdi.br_surface);
+                    fill_rect(dc, tx1, ty1 + r_pill, tx2, ty2, gdi.br_surface);
                     let inset = (r_pill / 2).max(s_px(2.0, scale));
                     fill_rect(dc, tx1 + inset, ty1, tx2 - inset, ty1 + s_px(2.0, scale).max(2), gdi.br_accent);
                 } else if self.hovered_tab == Some(i) {
-                    fill_round_rect(dc, tx1, ty1, tx2, ty2, r_pill, gdi.br_hover);
+                    fill_round_rect(dc, tx1, ty1 + s_px(1.0, scale), tx2, ty2 - s_px(4.0, scale), r_pill, gdi.br_hover);
+                } else if i + 1 < self.tabs.len()
+                    && i + 1 != self.active_tab
+                    && self.hovered_tab != Some(i + 1)
+                {
+                    let sep_x = tx2 + s_px(2.0, scale);
+                    fill_rect(dc, sep_x, ty1 + s_px(7.0, scale), sep_x + 1, ty2 - s_px(9.0, scale), gdi.br_border);
                 }
+                let ico_ch = [tab_icon_glyph(t.is_recycle, t.is_zip, &t.dir)];
+                SelectObject(dc, gdi.font_icon_sm);
+                SetTextColor(dc, if is_active { gdi.colors.accent } else { gdi.colors.muted });
+                draw_text(
+                    dc,
+                    &ico_ch,
+                    tx1 + s_px(9.0, scale),
+                    ty1 + 1,
+                    tx1 + s_px(24.0, scale),
+                    ty2,
+                    DT_BASE | DT_CENTER,
+                );
                 SelectObject(dc, if is_active { gdi.font_header } else { gdi.font_status });
                 SetTextColor(dc, if is_active { gdi.colors.text } else { gdi.colors.muted });
                 let close_pad = if self.tabs.len() > 1 { 26.0 } else { 10.0 };
                 draw_text(
                     dc,
                     &t.title_utf16,
-                    tx1 + s_px(11.0, scale),
+                    tx1 + s_px(27.0, scale),
                     ty1,
                     tx2 - s_px(close_pad, scale),
                     ty2,
@@ -5432,8 +5624,8 @@ impl AppState {
                 if self.tabs.len() > 1 && (is_active || self.hovered_tab == Some(i) || self.hovered_toolbar == ToolbarHover::TabClose(i)) {
                     let cx1 = tx2 - s_px(22.0, scale);
                     let cx2 = tx2 - s_px(4.0, scale);
-                    let cy1 = ty1 + s_px(4.0, scale);
-                    let cy2 = ty2 - s_px(4.0, scale);
+                    let cy1 = ty1 + s_px(5.0, scale);
+                    let cy2 = ty2 - s_px(5.0, scale);
                     let close_hov = self.hovered_toolbar == ToolbarHover::TabClose(i);
                     if close_hov {
                         fill_round_rect(dc, cx1, cy1, cx2, cy2, r_sm, gdi.br_hover);
@@ -5444,15 +5636,26 @@ impl AppState {
                     draw_text(dc, &x_ch, cx1, cy1, cx2, cy2, DT_BASE | DT_CENTER);
                 }
             }
+            // Subtle bottom hairline everywhere except under the seated active tab
+            if let Some((ax1, ax2)) = active_tab_span {
+                if ax1 > 0 {
+                    fill_rect(dc, 0, tab_bar_px - 1, ax1, tab_bar_px, gdi.br_border);
+                }
+                if ax2 < px_w {
+                    fill_rect(dc, ax2, tab_bar_px - 1, px_w, tab_bar_px, gdi.br_border);
+                }
+            } else {
+                fill_rect(dc, 0, tab_bar_px - 1, px_w, tab_bar_px, gdi.br_border);
+            }
             // Borderless '+' New Tab button (hover pill only)
             let plus_x1 = s_px(8.0 + self.tabs.len() as f32 * (tab_w + 4.0), scale);
             let plus_x2 = plus_x1 + s_px(26.0, scale);
-            let plus_y1 = s_px(6.0, scale);
-            let plus_y2 = tab_bar_px - s_px(4.0, scale);
+            let plus_y1 = s_px(7.0, scale);
+            let plus_y2 = tab_bar_px - s_px(5.0, scale);
             let plus_hov = self.hovered_toolbar == ToolbarHover::NewTab;
             let plus_prs = self.pressed_toolbar == ToolbarHover::NewTab;
             if plus_prs {
-                draw_round_box(dc, plus_x1, plus_y1, plus_x2, plus_y2, r_pill, gdi.br_select, gdi.pen_accent);
+                fill_round_rect(dc, plus_x1, plus_y1, plus_x2, plus_y2, r_pill, gdi.br_select);
             } else if plus_hov {
                 fill_round_rect(dc, plus_x1, plus_y1, plus_x2, plus_y2, r_pill, gdi.br_hover);
             }
@@ -5462,19 +5665,50 @@ impl AppState {
             let plus_dy = if plus_prs { 1 } else { 0 };
             draw_text(dc, &plus_ch, plus_x1, plus_y1 + plus_dy, plus_x2, plus_y2 + plus_dy, DT_BASE | DT_CENTER);
 
-            // --- 2. Calm Toolbar (Borderless Fluent Nav + Breadcrumb Bar + Filter + Actions) ---
+            // Native-style GDI Window Caption Controls (Min / Max-Restore / Close)
+            let cap_w_px = s_px(CAPTION_BTN_W, scale);
+            let is_zoomed = IsZoomed(self.hwnd.0) != 0;
+            let cap_items: [(ToolbarHover, u16, bool); 3] = [
+                (ToolbarHover::WinMin, 0xE921, false),
+                (ToolbarHover::WinMax, if is_zoomed { 0xE923 } else { 0xE922 }, false),
+                (ToolbarHover::WinClose, 0xE8BB, true),
+            ];
+            SelectObject(dc, gdi.font_icon_sm);
+            for (ci, (cid, glyph, is_close)) in cap_items.iter().enumerate() {
+                let cx1 = px_w - cap_w_px * (3 - ci as i32);
+                let cx2 = if ci == 2 { px_w } else { cx1 + cap_w_px };
+                let c_hov = self.hovered_toolbar == *cid;
+                if c_hov {
+                    fill_rect(dc, cx1, 0, cx2, tab_bar_px - 1, if *is_close { gdi.br_danger } else { gdi.br_hover });
+                }
+                SetTextColor(
+                    dc,
+                    if c_hov && *is_close {
+                        0x00FF_FFFF
+                    } else if c_hov {
+                        gdi.colors.text
+                    } else {
+                        gdi.colors.muted
+                    },
+                );
+                draw_text(dc, &[*glyph], cx1, 0, cx2, tab_bar_px - 1, DT_BASE | DT_CENTER);
+            }
+
+            // --- 2. Recessed Instrument Bar (Borderless Nav + Tonal Breadcrumb Well + Filter + Ghost Actions) ---
+            let cmd_top_px = s_px(cmd_bar_top, scale);
             let body_top_px = s_px(body_top, scale);
-            fill_rect(dc, 0, tab_bar_px, px_w, body_top_px, gdi.br_surface);
+            fill_rect(dc, 0, tab_bar_px, px_w, cmd_top_px, gdi.br_surface);
 
             let nav_y1 = s_px(toolbar_top + 6.0, scale);
             let nav_y2 = s_px(toolbar_top + TOP_BAR_H - 6.0, scale);
             let can_back = tab.history_pos > 0;
             let can_fwd = tab.history_pos + 1 < tab.history.len();
             let can_up = tab.dir.parent().map(|p| !p.as_os_str().is_empty()).unwrap_or(false);
-            let nav_items: [(u16, bool, ToolbarHover); 3] = [
+            let nav_items: [(u16, bool, ToolbarHover); 4] = [
                 (0xE72B, can_back, ToolbarHover::NavBack),
                 (0xE72A, can_fwd, ToolbarHover::NavFwd),
                 (0xE74A, can_up, ToolbarHover::NavUp),
+                (0xE72C, true, ToolbarHover::NavRefresh),
             ];
             SelectObject(dc, gdi.font_icon);
             for (bi, (glyph, enabled, hov_id)) in nav_items.iter().enumerate() {
@@ -5482,7 +5716,7 @@ impl AppState {
                 let bx2 = bx1 + s_px(NAV_BTN_W, scale);
                 let is_prs = *enabled && self.pressed_toolbar == *hov_id;
                 if is_prs {
-                    draw_round_box(dc, bx1, nav_y1, bx2, nav_y2, r_pill, gdi.br_select, gdi.pen_accent);
+                    fill_round_rect(dc, bx1, nav_y1, bx2, nav_y2, r_pill, gdi.br_select);
                 } else if *enabled && self.hovered_toolbar == *hov_id {
                     fill_round_rect(dc, bx1, nav_y1, bx2, nav_y2, r_pill, gdi.br_hover);
                 }
@@ -5498,7 +5732,7 @@ impl AppState {
                 draw_text(dc, &[*glyph], bx1, nav_y1 + nav_dy, bx2, nav_y2 + nav_dy, DT_BASE | DT_CENTER);
             }
 
-            // Address / Breadcrumb Bar
+            // Address / Breadcrumb Recessed Well (borderless at rest, accent ring when focused)
             SelectObject(dc, gdi.font_ui);
             let editing_addr = self.focus == FocusMode::AddressBar;
             let creating_folder = matches!(self.focus, FocusMode::NewFolder | FocusMode::BatchRename { .. });
@@ -5515,28 +5749,20 @@ impl AppState {
                 s_px(ab, scale),
             );
             let addr_focused = editing_addr || creating_folder || entering_pwd || naming_zip;
-            draw_round_box(
-                dc,
-                ax1,
-                ay1,
-                ax2,
-                ay2,
-                r_pill,
-                if (editing_addr && self.addr_select_all)
-                    || creating_folder
-                    || entering_pwd
-                    || naming_zip
-                {
-                    gdi.br_select
-                } else {
-                    gdi.br_input
-                },
-                if addr_focused {
-                    gdi.pen_accent
-                } else {
-                    gdi.pen_border
-                },
-            );
+            let addr_fill = if (editing_addr && self.addr_select_all)
+                || creating_folder
+                || entering_pwd
+                || naming_zip
+            {
+                gdi.br_select
+            } else {
+                gdi.br_input
+            };
+            if addr_focused {
+                draw_round_box(dc, ax1, ay1, ax2, ay2, r_pill, addr_fill, gdi.pen_accent);
+            } else {
+                fill_round_rect(dc, ax1, ay1, ax2, ay2, r_pill, addr_fill);
+            }
             SetTextColor(dc, gdi.colors.text);
             if creating_folder || entering_pwd || naming_zip {
                 crumb_hits.clear();
@@ -5591,9 +5817,22 @@ impl AppState {
                         DT_BASE | DT_LEFT,
                     );
                 } else {
+                    SelectObject(dc, gdi.font_icon_sm);
+                    SetTextColor(dc, gdi.colors.muted);
+                    let pc_ico = [0xE7F4u16];
+                    draw_text(
+                        dc,
+                        &pc_ico,
+                        ax1 + s_px(8.0, scale),
+                        ay1 + 1,
+                        ax1 + s_px(24.0, scale),
+                        ay2,
+                        DT_BASE | DT_CENTER,
+                    );
+                    SelectObject(dc, gdi.font_ui);
                     let pad_h = s_px(7.0, scale);
                     let chev_w = s_px(14.0, scale);
-                    let max_w = (ax2 - ax1 - s_px(16.0, scale)).max(40);
+                    let max_w = (ax2 - ax1 - s_px(36.0, scale)).max(40);
                     let mut widths: Vec<i32> = Vec::with_capacity(crumbs.len());
                     for (lbl, _) in &crumbs {
                         let mut sz = GdiSize::default();
@@ -5607,7 +5846,7 @@ impl AppState {
                         total_w -= widths[start_idx] + chev_w;
                         start_idx += 1;
                     }
-                    let mut cx = ax1 + s_px(6.0, scale);
+                    let mut cx = ax1 + s_px(26.0, scale);
                     if start_idx > 0 {
                         let ell = [0x2026u16];
                         SetTextColor(dc, gdi.colors.muted);
@@ -5663,7 +5902,7 @@ impl AppState {
                 }
             }
 
-            // Rounded Filter box
+            // Recessed Filter well (borderless at rest, accent outline when active)
             let (fx1, fy1, fx2, fy2) = (
                 s_px(fl, scale),
                 s_px(ft, scale),
@@ -5671,31 +5910,27 @@ impl AppState {
                 s_px(fb, scale),
             );
             let filt_active = !tab.filter_utf16.is_empty() || self.focus == FocusMode::FilterBox;
-            draw_round_box(
-                dc,
-                fx1,
-                fy1,
-                fx2,
-                fy2,
-                r_pill,
-                if !tab.filter_utf16.is_empty() {
-                    gdi.br_select
-                } else {
-                    gdi.br_input
-                },
-                if filt_active {
-                    gdi.pen_accent
-                } else {
-                    gdi.pen_border
-                },
-            );
+            let filt_fill = if !tab.filter_utf16.is_empty() {
+                gdi.br_select
+            } else {
+                gdi.br_input
+            };
+            if filt_active {
+                draw_round_box(dc, fx1, fy1, fx2, fy2, r_pill, filt_fill, gdi.pen_accent);
+            } else {
+                fill_round_rect(dc, fx1, fy1, fx2, fy2, r_pill, filt_fill);
+            }
+            SelectObject(dc, gdi.font_icon_sm);
+            SetTextColor(dc, if filt_active { gdi.colors.accent } else { gdi.colors.muted });
+            let funnel_ico = [0xE71Cu16];
+            draw_text(dc, &funnel_ico, fx1 + s_px(7.0, scale), fy1 + 1, fx1 + s_px(23.0, scale), fy2, DT_BASE | DT_CENTER);
             SelectObject(dc, gdi.font_status);
             if !tab.filter_utf16.is_empty() {
                 SetTextColor(dc, gdi.colors.text);
                 draw_text(
                     dc,
                     &tab.filter_utf16,
-                    fx1 + s_px(10.0, scale),
+                    fx1 + s_px(25.0, scale),
                     fy1,
                     fx2 - s_px(24.0, scale),
                     fy2,
@@ -5704,15 +5939,7 @@ impl AppState {
                 SelectObject(dc, gdi.font_icon_sm);
                 SetTextColor(dc, gdi.colors.muted);
                 let x_ch = [0xE711u16];
-                draw_text(
-                    dc,
-                    &x_ch,
-                    fx2 - s_px(20.0, scale),
-                    fy1,
-                    fx2 - s_px(6.0, scale),
-                    fy2,
-                    DT_BASE | DT_CENTER,
-                );
+                draw_text(dc, &x_ch, fx2 - s_px(22.0, scale), fy1, fx2 - s_px(6.0, scale), fy2, DT_BASE | DT_CENTER);
             } else {
                 SetTextColor(dc, gdi.colors.muted);
                 let mut hint = [0u16; 32];
@@ -5720,7 +5947,7 @@ impl AppState {
                 draw_text(
                     dc,
                     &hint[..hlen],
-                    fx1 + s_px(11.0, scale),
+                    fx1 + s_px(25.0, scale),
                     fy1,
                     fx2 - s_px(8.0, scale),
                     fy2,
@@ -5728,101 +5955,207 @@ impl AppState {
                 );
             }
 
-            // Search button (Ctrl+K)
-            let (px1, py1, px2, py2) = (
-                s_px(pl, scale),
-                s_px(pt, scale),
-                s_px(pr, scale),
-                s_px(pb, scale),
-            );
+            // Borderless Ghost Search button (Ctrl+K)
+            let (px1, py1, px2, py2) = (s_px(pl, scale), s_px(pt, scale), s_px(pr, scale), s_px(pb, scale));
             let search_open = self.focus == FocusMode::GlobalSearch;
             let search_hov = self.hovered_toolbar == ToolbarHover::PcSearch;
             let search_prs = self.pressed_toolbar == ToolbarHover::PcSearch;
             if search_open || search_prs {
-                draw_round_box(dc, px1, py1, px2, py2, r_pill, gdi.br_select, gdi.pen_accent);
+                fill_round_rect(dc, px1, py1, px2, py2, r_pill, gdi.br_select);
             } else if search_hov {
                 fill_round_rect(dc, px1, py1, px2, py2, r_pill, gdi.br_hover);
-            } else {
-                draw_round_box(dc, px1, py1, px2, py2, r_pill, gdi.br_input, gdi.pen_border);
             }
-            SelectObject(dc, gdi.font_icon_sm);
-            SetTextColor(
-                dc,
-                if search_open || search_hov || search_prs {
-                    gdi.colors.text
-                } else {
-                    gdi.colors.muted
-                },
-            );
-            let s_ico = [0xE721u16];
             let s_dy = if search_prs { 1 } else { 0 };
-            draw_text(
-                dc,
-                &s_ico,
-                px1 + s_px(7.0, scale),
-                py1 + 1 + s_dy,
-                px1 + s_px(21.0, scale),
-                py2 + s_dy,
-                DT_BASE | DT_CENTER,
-            );
-            SelectObject(dc, gdi.font_status);
-            let mut pc_lbl = [0u16; 8];
-            let pc_len = write_ascii_u16(&mut pc_lbl, b"Search");
-            draw_text(
-                dc,
-                &pc_lbl[..pc_len],
-                px1 + s_px(21.0, scale),
-                py1 + s_dy,
-                px2 - s_px(6.0, scale),
-                py2 + s_dy,
-                DT_BASE | DT_LEFT,
-            );
+            let s_col = if search_open { gdi.colors.accent } else if search_hov || search_prs { gdi.colors.text } else { gdi.colors.muted };
+            SelectObject(dc, if show_cmd_bar { gdi.font_icon_sm } else { gdi.font_icon });
+            SetTextColor(dc, s_col);
+            let s_ico = [0xE721u16];
+            if show_cmd_bar {
+                draw_text(dc, &s_ico, px1 + s_px(7.0, scale), py1 + 1 + s_dy, px1 + s_px(21.0, scale), py2 + s_dy, DT_BASE | DT_CENTER);
+                SelectObject(dc, gdi.font_status);
+                SetTextColor(dc, if search_open || search_hov || search_prs { gdi.colors.text } else { gdi.colors.muted });
+                let mut pc_lbl = [0u16; 8];
+                let pc_len = write_ascii_u16(&mut pc_lbl, b"Search");
+                draw_text(dc, &pc_lbl[..pc_len], px1 + s_px(21.0, scale), py1 + s_dy, px2 - s_px(6.0, scale), py2 + s_dy, DT_BASE | DT_LEFT);
+            } else {
+                draw_text(dc, &s_ico, px1, py1 + 1 + s_dy, px2, py2 + s_dy, DT_BASE | DT_CENTER);
+            }
 
-            // Split View button (F3)
-            let (sx1, sy1, sx2, sy2) = (
-                s_px(sl, scale),
-                s_px(st, scale),
-                s_px(sr, scale),
-                s_px(sb, scale),
-            );
+            // Borderless Ghost Command-Bar Expand Chevron (only shown in 2-row mode)
+            if !show_cmd_bar {
+                let (tx1, ty1, tx2, ty2) = (s_px(ctl, scale), s_px(ctt, scale), s_px(ctr, scale), s_px(ctb, scale));
+                let ct_hov = self.hovered_toolbar == ToolbarHover::CmdBarToggle;
+                let ct_prs = self.pressed_toolbar == ToolbarHover::CmdBarToggle;
+                if ct_prs {
+                    fill_round_rect(dc, tx1, ty1, tx2, ty2, r_pill, gdi.br_select);
+                } else if ct_hov {
+                    fill_round_rect(dc, tx1, ty1, tx2, ty2, r_pill, gdi.br_hover);
+                }
+                SelectObject(dc, gdi.font_icon_sm);
+                SetTextColor(dc, if ct_hov || ct_prs { gdi.colors.text } else { gdi.colors.muted });
+                let ct_ico = [0xE70Du16];
+                let ct_dy = if ct_prs { 1 } else { 0 };
+                draw_text(dc, &ct_ico, tx1, ty1 + 1 + ct_dy, tx2, ty2 + ct_dy, DT_BASE | DT_CENTER);
+            }
+
+            // --- 2b. Optional Slim 32px Command Strip (3-Row Mode) ---
+            if show_cmd_bar {
+                fill_rect(dc, 0, cmd_top_px, px_w, body_top_px, gdi.br_sidebar);
+                fill_rect(dc, 0, cmd_top_px, px_w, cmd_top_px + 1, gdi.br_border);
+
+                let can_edit_dir = !tab.is_zip && !tab.is_recycle;
+                let has_sel = !tab.listing.view.is_empty() && (tab.sel.count > 0 || tab.sel.cursor.is_some());
+                let can_item_op = can_edit_dir && has_sel;
+
+                let div_y1 = cmd_top_px + s_px(7.0, scale);
+                let div_y2 = body_top_px - s_px(7.0, scale);
+                fill_rect(dc, s_px(82.0, scale), div_y1, s_px(82.0, scale) + 1, div_y2, gdi.br_border);
+                fill_rect(dc, s_px(252.0, scale), div_y1, s_px(252.0, scale) + 1, div_y2, gdi.br_border);
+
+                for (id, (cl, ct, cr, cb)) in cmd_left_rects {
+                    let (x1, y1, x2, y2) = (s_px(cl, scale), s_px(ct, scale), s_px(cr, scale), s_px(cb, scale));
+                    let enabled = match id {
+                        ToolbarHover::CmdNew | ToolbarHover::CmdPaste => can_edit_dir,
+                        ToolbarHover::CmdDelete => !tab.is_zip && has_sel,
+                        ToolbarHover::CmdCut | ToolbarHover::CmdCopy | ToolbarHover::CmdRename => can_item_op,
+                        ToolbarHover::CmdSort => true,
+                        _ => true,
+                    };
+                    let hov = enabled && self.hovered_toolbar == id;
+                    let prs = enabled && self.pressed_toolbar == id;
+                    if prs {
+                        fill_round_rect(dc, x1, y1, x2, y2, r_sm, gdi.br_select);
+                    } else if hov {
+                        fill_round_rect(dc, x1, y1, x2, y2, r_sm, gdi.br_hover);
+                    }
+                    let dy = if prs { 1 } else { 0 };
+                    let fg = if !enabled {
+                        gdi.colors.text_cut
+                    } else if hov || prs || id == ToolbarHover::CmdNew {
+                        gdi.colors.text
+                    } else {
+                        gdi.colors.muted
+                    };
+                    match id {
+                        ToolbarHover::CmdNew => {
+                            SelectObject(dc, gdi.font_icon_sm);
+                            SetTextColor(dc, if enabled { gdi.colors.accent } else { gdi.colors.text_cut });
+                            draw_text(dc, &[0xE710u16], x1 + s_px(7.0, scale), y1 + 1 + dy, x1 + s_px(22.0, scale), y2 + dy, DT_BASE | DT_CENTER);
+                            SelectObject(dc, gdi.font_status);
+                            SetTextColor(dc, fg);
+                            let mut lbl = [0u16; 8];
+                            let n = write_ascii_u16(&mut lbl, b"New");
+                            draw_text(dc, &lbl[..n], x1 + s_px(23.0, scale), y1 + dy, x2 - s_px(6.0, scale), y2 + dy, DT_BASE | DT_LEFT);
+                        }
+                        ToolbarHover::CmdSort => {
+                            SelectObject(dc, gdi.font_icon_sm);
+                            SetTextColor(dc, if hov || prs { gdi.colors.accent } else { gdi.colors.muted });
+                            draw_text(dc, &[0xE8CBu16], x1 + s_px(6.0, scale), y1 + 1 + dy, x1 + s_px(22.0, scale), y2 + dy, DT_BASE | DT_CENTER);
+                            SelectObject(dc, gdi.font_status);
+                            SetTextColor(dc, if hov || prs { gdi.colors.text } else { gdi.colors.muted });
+                            let s_name: &[u8] = match tab.sort_key {
+                                SortKey::Name => b"Name ",
+                                SortKey::Modified => b"Date ",
+                                SortKey::Size => b"Size ",
+                                SortKey::OriginalLocation => b"Orig ",
+                            };
+                            let mut lbl = [0u16; 12];
+                            let mut n = write_ascii_u16(&mut lbl, s_name);
+                            lbl[n] = if tab.sort_asc { 0x2191 } else { 0x2193 };
+                            n += 1;
+                            draw_text(dc, &lbl[..n], x1 + s_px(23.0, scale), y1 + dy, x2 - s_px(4.0, scale), y2 + dy, DT_BASE | DT_LEFT);
+                        }
+                        _ => {
+                            let glyph = match id {
+                                ToolbarHover::CmdCut => 0xE8C6u16,
+                                ToolbarHover::CmdCopy => 0xE8C8u16,
+                                ToolbarHover::CmdPaste => 0xE77Fu16,
+                                ToolbarHover::CmdRename => 0xE8ACu16,
+                                ToolbarHover::CmdDelete => 0xE74Du16,
+                                _ => 0xE710u16,
+                            };
+                            SelectObject(dc, gdi.font_icon);
+                            SetTextColor(dc, if hov && id == ToolbarHover::CmdDelete { gdi.colors.danger } else { fg });
+                            draw_text(dc, &[glyph], x1, y1 + 1 + dy, x2, y2 + dy, DT_BASE | DT_CENTER);
+                        }
+                    }
+                }
+
+                // Terminal button on Row 3 right cluster
+                let (tmx1, tmy1, tmx2, tmy2) = (s_px(tml, scale), s_px(tmt, scale), s_px(tmr, scale), s_px(tmb, scale));
+                let tm_hov = can_edit_dir && self.hovered_toolbar == ToolbarHover::CmdTerminal;
+                let tm_prs = can_edit_dir && self.pressed_toolbar == ToolbarHover::CmdTerminal;
+                if tm_prs {
+                    fill_round_rect(dc, tmx1, tmy1, tmx2, tmy2, r_sm, gdi.br_select);
+                } else if tm_hov {
+                    fill_round_rect(dc, tmx1, tmy1, tmx2, tmy2, r_sm, gdi.br_hover);
+                }
+                SelectObject(dc, gdi.font_icon);
+                SetTextColor(dc, if !can_edit_dir { gdi.colors.text_cut } else if tm_hov || tm_prs { gdi.colors.text } else { gdi.colors.muted });
+                let tm_dy = if tm_prs { 1 } else { 0 };
+                draw_text(dc, &[0xE756u16], tmx1, tmy1 + 1 + tm_dy, tmx2, tmy2 + tm_dy, DT_BASE | DT_CENTER);
+            }
+
+            // Shared Borderless Ghost Split / Preview / Settings Buttons (Row 3 when 3-row ON, Row 2 icons when 2-row OFF)
+            let btn_r = if show_cmd_bar { r_sm } else { r_pill };
+
+            // Split button (F3)
+            let (sx1, sy1, sx2, sy2) = (s_px(sl, scale), s_px(st, scale), s_px(sr, scale), s_px(sb, scale));
             let split_hov = self.hovered_toolbar == ToolbarHover::Split;
             let split_prs = self.pressed_toolbar == ToolbarHover::Split;
             if is_split || split_prs {
-                draw_round_box(dc, sx1, sy1, sx2, sy2, r_pill, gdi.br_select, gdi.pen_accent);
+                fill_round_rect(dc, sx1, sy1, sx2, sy2, btn_r, gdi.br_select);
             } else if split_hov {
-                fill_round_rect(dc, sx1, sy1, sx2, sy2, r_pill, gdi.br_hover);
-            } else {
-                draw_round_box(dc, sx1, sy1, sx2, sy2, r_pill, gdi.br_input, gdi.pen_border);
+                fill_round_rect(dc, sx1, sy1, sx2, sy2, btn_r, gdi.br_hover);
             }
-            SelectObject(dc, gdi.font_status);
-            SetTextColor(
-                dc,
-                if is_split || split_hov || split_prs {
-                    gdi.colors.text
-                } else {
-                    gdi.colors.muted
-                },
-            );
-            let mut sp_lbl = [0u16; 8];
-            let sp_len = write_ascii_u16(&mut sp_lbl, b"Split");
             let sp_dy = if split_prs { 1 } else { 0 };
-            draw_text(dc, &sp_lbl[..sp_len], sx1, sy1 + sp_dy, sx2, sy2 + sp_dy, DT_BASE | DT_CENTER);
+            let sp_ic_br = if is_split { gdi.br_accent } else if split_hov || split_prs { gdi.br_thumb_active } else { gdi.br_thumb };
+            let sp_iw = s_px(12.0, scale).max(10);
+            let sp_ih = s_px(10.0, scale).max(8);
+            let sp_ix = if show_cmd_bar { sx1 + s_px(8.0, scale) } else { (sx1 + sx2 - sp_iw) / 2 };
+            let sp_iy = (sy1 + sy2 - sp_ih) / 2 + sp_dy;
+            let sp_rc = GdiRect { left: sp_ix, top: sp_iy, right: sp_ix + sp_iw, bottom: sp_iy + sp_ih };
+            FrameRect(dc, &sp_rc, sp_ic_br);
+            fill_rect(dc, sp_ix + sp_iw / 2, sp_iy + 1, sp_ix + sp_iw / 2 + 1, sp_iy + sp_ih - 1, sp_ic_br);
+            if show_cmd_bar {
+                SelectObject(dc, gdi.font_status);
+                SetTextColor(dc, if is_split || split_hov || split_prs { gdi.colors.text } else { gdi.colors.muted });
+                let mut sp_lbl = [0u16; 8];
+                let sp_len = write_ascii_u16(&mut sp_lbl, b"Split");
+                draw_text(dc, &sp_lbl[..sp_len], sx1 + s_px(25.0, scale), sy1 + sp_dy, sx2 - s_px(4.0, scale), sy2 + sp_dy, DT_BASE | DT_LEFT);
+            }
+
+            // Preview button (Alt+P)
+            let (pvx1, pvy1, pvx2, pvy2) = (s_px(pvl, scale), s_px(pvt, scale), s_px(pvr, scale), s_px(pvb, scale));
+            let pv_hov = self.hovered_toolbar == ToolbarHover::Preview;
+            let pv_prs = self.pressed_toolbar == ToolbarHover::Preview;
+            if show_preview || pv_prs {
+                fill_round_rect(dc, pvx1, pvy1, pvx2, pvy2, btn_r, gdi.br_select);
+            } else if pv_hov {
+                fill_round_rect(dc, pvx1, pvy1, pvx2, pvy2, btn_r, gdi.br_hover);
+            }
+            let pv_dy = if pv_prs { 1 } else { 0 };
+            SelectObject(dc, if show_cmd_bar { gdi.font_icon_sm } else { gdi.font_icon });
+            SetTextColor(dc, if show_preview { gdi.colors.accent } else if pv_hov || pv_prs { gdi.colors.text } else { gdi.colors.muted });
+            if show_cmd_bar {
+                draw_text(dc, &[0xE89Fu16], pvx1 + s_px(7.0, scale), pvy1 + 1 + pv_dy, pvx1 + s_px(21.0, scale), pvy2 + pv_dy, DT_BASE | DT_CENTER);
+                SelectObject(dc, gdi.font_status);
+                SetTextColor(dc, if show_preview || pv_hov || pv_prs { gdi.colors.text } else { gdi.colors.muted });
+                let mut pv_lbl = [0u16; 10];
+                let pv_len = write_ascii_u16(&mut pv_lbl, b"Preview");
+                draw_text(dc, &pv_lbl[..pv_len], pvx1 + s_px(23.0, scale), pvy1 + pv_dy, pvx2 - s_px(4.0, scale), pvy2 + pv_dy, DT_BASE | DT_LEFT);
+            } else {
+                draw_text(dc, &[0xE89Fu16], pvx1, pvy1 + 1 + pv_dy, pvx2, pvy2 + pv_dy, DT_BASE | DT_CENTER);
+            }
 
             // Settings gear button (Ctrl+,)
-            let (gx1, gy1, gx2, gy2) = (
-                s_px(gl, scale),
-                s_px(gt, scale),
-                s_px(gr, scale),
-                s_px(gb, scale),
-            );
+            let (gx1, gy1, gx2, gy2) = (s_px(gl, scale), s_px(gt, scale), s_px(gr, scale), s_px(gb, scale));
             let set_hov = self.hovered_toolbar == ToolbarHover::Settings;
             let set_prs = self.pressed_toolbar == ToolbarHover::Settings;
             if set_prs {
-                draw_round_box(dc, gx1, gy1, gx2, gy2, r_pill, gdi.br_select, gdi.pen_accent);
+                fill_round_rect(dc, gx1, gy1, gx2, gy2, btn_r, gdi.br_select);
             } else if set_hov {
-                fill_round_rect(dc, gx1, gy1, gx2, gy2, r_pill, gdi.br_hover);
-            } else {
-                draw_round_box(dc, gx1, gy1, gx2, gy2, r_pill, gdi.br_input, gdi.pen_border);
+                fill_round_rect(dc, gx1, gy1, gx2, gy2, btn_r, gdi.br_hover);
             }
             SelectObject(dc, gdi.font_icon);
             SetTextColor(dc, if set_hov || set_prs { gdi.colors.text } else { gdi.colors.muted });
@@ -5830,14 +6163,7 @@ impl AppState {
             let g_dy = if set_prs { 1 } else { 0 };
             draw_text(dc, &gear_glyph, gx1, gy1 + 1 + g_dy, gx2, gy2 + g_dy, DT_BASE | DT_CENTER);
 
-            fill_rect(
-                dc,
-                0,
-                body_top_px - 1,
-                px_w,
-                body_top_px,
-                gdi.br_border,
-            );
+            fill_rect(dc, 0, body_top_px - 1, px_w, body_top_px, gdi.br_border);
 
             // --- 3. Drives & Quick-Access Sidebar (Fluent Icons + Rounded Pills) ---
             let list_bot_px = s_px(list_bot, scale);
@@ -6053,20 +6379,22 @@ impl AppState {
                             s_px(cy + 34.0, scale),
                             DT_BASE | DT_LEFT,
                         );
-                        // Crisp ten-segment capacity meter
+                        // Rounded 3.5px capacity bar
                         let bx1 = s_px(16.0, scale);
                         let bx2 = sb_x2 - s_px(8.0, scale);
                         let by1 = s_px(cy + 35.0, scale);
                         let by2 = by1 + s_px(3.5, scale).max(3);
-                        let gap = s_px(2.0, scale).max(1);
-                        let (filled, severity) = drive_meter_segments(d.used_ratio);
-                        let avail = (bx2 - bx1 - gap * 9).max(10);
-                        let bar_br = match severity { 2 => gdi.br_danger, 1 => gdi.br_warn, _ => gdi.br_accent };
-                        for seg in 0..10 {
-                            let s = seg as i32;
-                            let x1 = bx1 + (avail * s) / 10 + s * gap;
-                            let x2 = (bx1 + (avail * (s + 1)) / 10 + s * gap).max(x1 + 1).min(bx2);
-                            fill_rect(dc, x1, by1, x2, by2, if seg < filled { bar_br } else { gdi.br_bar_track });
+                        fill_round_rect(dc, bx1, by1, bx2, by2, 2, gdi.br_bar_track);
+                        let fill_w = ((bx2 - bx1) as f32 * d.used_ratio.clamp(0.0, 1.0)).round() as i32;
+                        let bar_br = if d.used_ratio >= 0.90 {
+                            gdi.br_danger
+                        } else if d.used_ratio >= 0.80 {
+                            gdi.br_warn
+                        } else {
+                            gdi.br_accent
+                        };
+                        if fill_w > 0 {
+                            fill_round_rect(dc, bx1, by1, (bx1 + fill_w).min(bx2), by2, 2, bar_br);
                         }
                         cy += SIDEBAR_DRIVE_H;
                     }
@@ -7526,11 +7854,21 @@ pub fn run(initial_dir: &str) -> Result<()> {
 
         let config = AppConfig::load();
         let show_sidebar = config.show_sidebar;
+        let show_command_bar = config.show_command_bar;
         LIVE_ROW_H.store(config.row_height.round() as u32, Ordering::Relaxed);
         LIVE_FONT_SIZE_TENTHS.store((config.font_size * 10.0).round() as u32, Ordering::Relaxed);
         crate::model::set_show_hidden(config.show_hidden);
         crate::ops::set_configured_copy_threads(config.copy_threads);
         apply_dwm_theme(hwnd, &config);
+        SetWindowPos(
+            hwnd.0,
+            std::ptr::null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
 
         let mut rc = RECT::default();
         let _ = GetClientRect(hwnd, &mut rc);
@@ -7593,6 +7931,7 @@ pub fn run(initial_dir: &str) -> Result<()> {
             dragging_splitter: 0,
             hover_splitter: 0,
             show_preview: session.show_preview,
+            show_command_bar,
             quick_look: false,
             preview_scroll: 0,
             preview_w: session.preview_w as f32,
@@ -8168,18 +8507,34 @@ unsafe fn handle_chrome_lbutton_down(
     x: f32,
     y: f32,
 ) -> bool {
-    // 1. Tab strip clicks
+    // 1. Integrated Titlebar + Tab Strip clicks
     if y < TAB_BAR_H {
+        match caption_btn_at(x, y, state.dip_w()) {
+            ToolbarHover::WinMin => {
+                let _ = ShowWindow(hwnd, SW_MINIMIZE);
+                return true;
+            }
+            ToolbarHover::WinMax => {
+                let cmd = if IsZoomed(hwnd.0) != 0 { SW_RESTORE } else { SW_MAXIMIZE };
+                let _ = ShowWindow(hwnd, cmd);
+                return true;
+            }
+            ToolbarHover::WinClose => {
+                PostMessageW(hwnd.0, WM_CLOSE_MSG, 0, 0);
+                return true;
+            }
+            _ => {}
+        }
         let tw = state.tab_width();
         let plus_l = 8.0 + state.tabs.len() as f32 * (tw + 4.0);
-        if x >= plus_l && x <= plus_l + 28.0 {
+        if x >= plus_l && x <= plus_l + 28.0 && x < state.dip_w() - CAPTION_AREA_W {
             state.pressed_toolbar = ToolbarHover::NewTab;
             let dir = state.tab().dir.clone();
             state.open_new_tab(dir);
             state.invalidate();
             return true;
         }
-        if x >= 6.0 {
+        if x >= 6.0 && x < state.dip_w() - CAPTION_AREA_W {
             let idx = ((x - 6.0) / (tw + 4.0)).floor() as usize;
             if idx < state.tabs.len() {
                 let tab_right = 6.0 + idx as f32 * (tw + 4.0) + tw;
@@ -8197,85 +8552,165 @@ unsafe fn handle_chrome_lbutton_down(
         return true;
     }
 
-    // 2. Toolbar clicks (Back / Forward / Up / Address / Filter / Actions)
+    // 2. Row 2 Instrument Bar + Row 3 Command Strip clicks
+    let cmd_top = state.cmd_bar_top();
     let body_top = state.body_top();
     if y < body_top {
-        if x >= 8.0 && x < NAV_AREA_W - 4.0 {
-            let bi = ((x - 8.0) / (NAV_BTN_W + 2.0)).floor() as usize;
-            match bi {
-                0 => {
-                    if state.tab().history_pos > 0 {
-                        state.pressed_toolbar = ToolbarHover::NavBack;
-                        state.go_back();
-                        state.invalidate();
-                    }
-                }
-                1 => {
-                    let t = state.tab();
-                    if t.history_pos + 1 < t.history.len() {
-                        state.pressed_toolbar = ToolbarHover::NavFwd;
-                        state.go_forward();
-                        state.invalidate();
-                    }
-                }
-                2 => {
-                    if state.tab().dir.parent().map(|p| !p.as_os_str().is_empty()).unwrap_or(false) {
-                        state.pressed_toolbar = ToolbarHover::NavUp;
-                        state.go_parent();
-                        state.invalidate();
-                    }
-                }
-                _ => {}
-            }
-            return true;
-        }
-        let addr_rc = state.addr_rect_dip();
-        let filt_rc = state.filter_rect_dip();
-        let pc_rc = state.pc_btn_rect_dip();
-        let set_rc = state.settings_btn_rect_dip();
-        if pt_in_rect(x, y, set_rc) {
+        if pt_in_rect(x, y, state.settings_btn_rect_dip()) {
             state.open_settings_window();
             return true;
         }
-        let sp_rc = state.split_btn_rect_dip();
-        if pt_in_rect(x, y, sp_rc) {
+        if pt_in_rect(x, y, state.split_btn_rect_dip()) {
             state.pressed_toolbar = ToolbarHover::Split;
             state.toggle_split();
             state.invalidate();
             return true;
         }
-        if pt_in_rect(x, y, pc_rc) {
-            state.pressed_toolbar = ToolbarHover::PcSearch;
-            state.open_global_search();
-            state.invalidate();
+        if pt_in_rect(x, y, state.preview_btn_rect_dip()) {
+            state.pressed_toolbar = ToolbarHover::Preview;
+            state.toggle_preview();
             return true;
         }
-        if pt_in_rect(x, y, addr_rc) {
-            if state.focus == FocusMode::List {
-                if let Some(target) = state
-                    .crumb_hits
-                    .iter()
-                    .find(|(c1, c2, _, _)| x >= *c1 && x <= *c2)
-                    .map(|(_, _, p, _)| p.clone())
-                {
-                    state.status_flash = None;
-                    state.navigate(target, true);
+        if pt_in_rect(x, y, state.cmd_toggle_rect_dip()) {
+            state.pressed_toolbar = ToolbarHover::CmdBarToggle;
+            state.toggle_command_bar();
+            return true;
+        }
+        if y < cmd_top {
+            if x >= 8.0 && x < NAV_AREA_W - 4.0 {
+                let bi = ((x - 8.0) / (NAV_BTN_W + 2.0)).floor() as usize;
+                match bi {
+                    0 => {
+                        if state.tab().history_pos > 0 {
+                            state.pressed_toolbar = ToolbarHover::NavBack;
+                            state.go_back();
+                            state.invalidate();
+                        }
+                    }
+                    1 => {
+                        let t = state.tab();
+                        if t.history_pos + 1 < t.history.len() {
+                            state.pressed_toolbar = ToolbarHover::NavFwd;
+                            state.go_forward();
+                            state.invalidate();
+                        }
+                    }
+                    2 => {
+                        if state.tab().dir.parent().map(|p| !p.as_os_str().is_empty()).unwrap_or(false) {
+                            state.pressed_toolbar = ToolbarHover::NavUp;
+                            state.go_parent();
+                            state.invalidate();
+                        }
+                    }
+                    3 => {
+                        state.pressed_toolbar = ToolbarHover::NavRefresh;
+                        state.refresh(true);
+                        state.invalidate();
+                    }
+                    _ => {}
+                }
+                return true;
+            }
+            if pt_in_rect(x, y, state.pc_btn_rect_dip()) {
+                state.pressed_toolbar = ToolbarHover::PcSearch;
+                state.open_global_search();
+                state.invalidate();
+                return true;
+            }
+            let addr_rc = state.addr_rect_dip();
+            if pt_in_rect(x, y, addr_rc) {
+                if state.focus == FocusMode::List {
+                    if let Some(target) = state
+                        .crumb_hits
+                        .iter()
+                        .find(|(c1, c2, _, _)| x >= *c1 && x <= *c2)
+                        .map(|(_, _, p, _)| p.clone())
+                    {
+                        state.status_flash = None;
+                        state.navigate(target, true);
+                        return true;
+                    }
+                }
+                state.begin_addr_edit();
+                return true;
+            }
+            let filt_rc = state.filter_rect_dip();
+            if pt_in_rect(x, y, filt_rc) {
+                if !state.tab().filter.is_empty() && x >= filt_rc.2 - 22.0 {
+                    state.tab_mut().filter.clear();
+                    state.apply_filter();
+                    state.focus = FocusMode::List;
+                } else {
+                    state.focus = FocusMode::FilterBox;
+                }
+                state.invalidate();
+                return true;
+            }
+            return true;
+        }
+
+        // Row 3 Command Strip clicks
+        if state.show_command_bar {
+            let can_edit_dir = !state.tab().is_zip && !state.tab().is_recycle;
+            let has_sel = !state.tab().listing.view.is_empty()
+                && (state.tab().sel.count > 0 || state.tab().sel.cursor.is_some());
+            if pt_in_rect(x, y, state.cmd_terminal_rect_dip()) {
+                if can_edit_dir {
+                    state.pressed_toolbar = ToolbarHover::CmdTerminal;
+                    let target = state.tab().dir.clone();
+                    state.open_terminal_at(&target);
+                    state.invalidate();
+                }
+                return true;
+            }
+            for (id, rc) in state.cmd_left_rects_dip() {
+                if pt_in_rect(x, y, rc) {
+                    match id {
+                        ToolbarHover::CmdNew if can_edit_dir => {
+                            state.pressed_toolbar = id;
+                            state.begin_new_folder();
+                        }
+                        ToolbarHover::CmdCut if can_edit_dir && has_sel => {
+                            state.pressed_toolbar = id;
+                            state.do_copy_or_cut(true);
+                        }
+                        ToolbarHover::CmdCopy if can_edit_dir && has_sel => {
+                            state.pressed_toolbar = id;
+                            state.do_copy_or_cut(false);
+                        }
+                        ToolbarHover::CmdPaste if can_edit_dir => {
+                            state.pressed_toolbar = id;
+                            state.do_paste();
+                        }
+                        ToolbarHover::CmdRename if can_edit_dir && has_sel => {
+                            state.pressed_toolbar = id;
+                            state.begin_inline_rename();
+                        }
+                        ToolbarHover::CmdDelete if !state.tab().is_zip && has_sel => {
+                            state.pressed_toolbar = id;
+                            if state.tab().is_recycle {
+                                state.do_delete_recycle_selected();
+                            } else if GetKeyState(VK_SHIFT.0 as i32) < 0 {
+                                state.prompt_perm_delete();
+                            } else {
+                                state.do_recycle_delete();
+                            }
+                        }
+                        ToolbarHover::CmdSort => {
+                            state.pressed_toolbar = id;
+                            if GetKeyState(VK_SHIFT.0 as i32) < 0 {
+                                let cur = state.tab().sort_key;
+                                state.toggle_sort(cur);
+                            } else {
+                                state.cycle_sort();
+                            }
+                        }
+                        _ => {}
+                    }
+                    state.invalidate();
                     return true;
                 }
             }
-            state.begin_addr_edit();
-            return true;
-        }
-        if pt_in_rect(x, y, filt_rc) {
-            if !state.tab().filter.is_empty() && x >= filt_rc.2 - 22.0 {
-                state.tab_mut().filter.clear();
-                state.apply_filter();
-                state.focus = FocusMode::List;
-            } else {
-                state.focus = FocusMode::FilterBox;
-            }
-            state.invalidate();
-            return true;
         }
         return true;
     }
@@ -8676,6 +9111,21 @@ unsafe extern "system" fn wndproc(
         }
     }
 
+    if msg == WM_NCCALCSIZE && wparam.0 != 0 {
+        let params = &mut *(lparam.0 as *mut NcCalcSizeParams);
+        let dpi = GetDpiForWindow(hwnd).max(96);
+        let pad = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+        let fx = GetSystemMetricsForDpi(SM_CXFRAME, dpi) + pad;
+        let fy = GetSystemMetricsForDpi(SM_CYFRAME, dpi) + pad;
+        params.rgrc[0].left += fx;
+        params.rgrc[0].right -= fx;
+        params.rgrc[0].bottom -= fy;
+        if IsZoomed(hwnd.0) != 0 {
+            params.rgrc[0].top += fy;
+        }
+        return LRESULT(0);
+    }
+
     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState;
     if ptr.is_null() {
         return DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -8827,6 +9277,42 @@ unsafe extern "system" fn wndproc(
 
     match msg {
         WM_ERASEBKGND => LRESULT(1),
+
+        WM_NCHITTEST => {
+            let mut pt = POINT {
+                x: (lparam.0 & 0xFFFF) as i16 as i32,
+                y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
+            };
+            ScreenToClient(hwnd.0, &mut pt);
+            let w_px = state.px_w as i32;
+            if pt.x >= 0 && pt.x < w_px && pt.y >= 0 {
+                let zoomed = IsZoomed(hwnd.0) != 0;
+                if !zoomed && pt.y < 5 {
+                    if pt.x < 8 {
+                        return LRESULT(13); // HTTOPLEFT
+                    }
+                    if pt.x >= w_px - 8 {
+                        return LRESULT(14); // HTTOPRIGHT
+                    }
+                    return LRESULT(12); // HTTOP
+                }
+                let scale = state.dpi / 96.0;
+                let x = pt.x as f32 / scale;
+                let y = pt.y as f32 / scale;
+                if y < TAB_BAR_H {
+                    if caption_btn_at(x, y, state.dip_w()) != ToolbarHover::None {
+                        return LRESULT(1); // HTCLIENT
+                    }
+                    let tw = state.tab_width();
+                    let tabs_end = 8.0 + state.tabs.len() as f32 * (tw + 4.0) + 28.0;
+                    if x >= 6.0 && x <= tabs_end {
+                        return LRESULT(1); // HTCLIENT
+                    }
+                    return LRESULT(2); // HTCAPTION (drag / Aero Snap / dblclk maximize)
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
 
         WM_APP_SCAN_DONE => {
             state.on_scan_done();
@@ -9243,54 +9729,79 @@ unsafe extern "system" fn wndproc(
 
             let mut new_tb_hov = ToolbarHover::None;
             let new_tab_hov = if y < TAB_BAR_H {
-                let tw = state.tab_width();
-                let plus_l = 8.0 + state.tabs.len() as f32 * (tw + 4.0);
-                if x >= plus_l && x <= plus_l + 28.0 {
-                    new_tb_hov = ToolbarHover::NewTab;
+                let cap_hov = caption_btn_at(x, y, state.dip_w());
+                if cap_hov != ToolbarHover::None {
+                    new_tb_hov = cap_hov;
                     None
-                } else if x >= 6.0 {
-                    let idx = ((x - 6.0) / (tw + 4.0)).floor() as usize;
-                    if idx < state.tabs.len() {
-                        let tab_right = 6.0 + idx as f32 * (tw + 4.0) + tw;
-                        if state.tabs.len() > 1 && x >= tab_right - 22.0 && x <= tab_right {
-                            new_tb_hov = ToolbarHover::TabClose(idx);
+                } else {
+                    let tw = state.tab_width();
+                    let plus_l = 8.0 + state.tabs.len() as f32 * (tw + 4.0);
+                    if x >= plus_l && x <= plus_l + 28.0 && x < state.dip_w() - CAPTION_AREA_W {
+                        new_tb_hov = ToolbarHover::NewTab;
+                        None
+                    } else if x >= 6.0 && x < state.dip_w() - CAPTION_AREA_W {
+                        let idx = ((x - 6.0) / (tw + 4.0)).floor() as usize;
+                        if idx < state.tabs.len() {
+                            let tab_right = 6.0 + idx as f32 * (tw + 4.0) + tw;
+                            if state.tabs.len() > 1 && x >= tab_right - 22.0 && x <= tab_right {
+                                new_tb_hov = ToolbarHover::TabClose(idx);
+                            }
+                            Some(idx)
+                        } else {
+                            None
                         }
-                        Some(idx)
                     } else {
                         None
                     }
-                } else {
-                    None
                 }
             } else {
                 None
             };
 
+            let cmd_top = state.cmd_bar_top();
             let body_top = state.body_top();
             if y >= TAB_BAR_H && y < body_top {
-                if x >= 8.0 && x < NAV_AREA_W - 4.0 {
-                    let bi = ((x - 8.0) / (NAV_BTN_W + 2.0)).floor() as usize;
-                    new_tb_hov = match bi {
-                        0 => ToolbarHover::NavBack,
-                        1 => ToolbarHover::NavFwd,
-                        2 => ToolbarHover::NavUp,
-                        _ => ToolbarHover::None,
-                    };
-                } else if pt_in_rect(x, y, state.pc_btn_rect_dip()) {
-                    new_tb_hov = ToolbarHover::PcSearch;
-                } else if pt_in_rect(x, y, state.settings_btn_rect_dip()) {
+                if pt_in_rect(x, y, state.settings_btn_rect_dip()) {
                     new_tb_hov = ToolbarHover::Settings;
                 } else if pt_in_rect(x, y, state.split_btn_rect_dip()) {
                     new_tb_hov = ToolbarHover::Split;
-                } else if pt_in_rect(x, y, state.addr_rect_dip())
-                    && state.focus == FocusMode::List
-                {
-                    if let Some((_, _, _, idx)) = state
-                        .crumb_hits
-                        .iter()
-                        .find(|(c1, c2, _, _)| x >= *c1 && x <= *c2)
+                } else if pt_in_rect(x, y, state.preview_btn_rect_dip()) {
+                    new_tb_hov = ToolbarHover::Preview;
+                } else if pt_in_rect(x, y, state.cmd_toggle_rect_dip()) {
+                    new_tb_hov = ToolbarHover::CmdBarToggle;
+                } else if y < cmd_top {
+                    if x >= 8.0 && x < NAV_AREA_W - 4.0 {
+                        let bi = ((x - 8.0) / (NAV_BTN_W + 2.0)).floor() as usize;
+                        new_tb_hov = match bi {
+                            0 => ToolbarHover::NavBack,
+                            1 => ToolbarHover::NavFwd,
+                            2 => ToolbarHover::NavUp,
+                            3 => ToolbarHover::NavRefresh,
+                            _ => ToolbarHover::None,
+                        };
+                    } else if pt_in_rect(x, y, state.pc_btn_rect_dip()) {
+                        new_tb_hov = ToolbarHover::PcSearch;
+                    } else if pt_in_rect(x, y, state.addr_rect_dip())
+                        && state.focus == FocusMode::List
                     {
-                        new_tb_hov = ToolbarHover::Breadcrumb(*idx);
+                        if let Some((_, _, _, idx)) = state
+                            .crumb_hits
+                            .iter()
+                            .find(|(c1, c2, _, _)| x >= *c1 && x <= *c2)
+                        {
+                            new_tb_hov = ToolbarHover::Breadcrumb(*idx);
+                        }
+                    }
+                } else if state.show_command_bar {
+                    if pt_in_rect(x, y, state.cmd_terminal_rect_dip()) {
+                        new_tb_hov = ToolbarHover::CmdTerminal;
+                    } else {
+                        for (id, rc) in state.cmd_left_rects_dip() {
+                            if pt_in_rect(x, y, rc) {
+                                new_tb_hov = id;
+                                break;
+                            }
+                        }
                     }
                 }
             }
@@ -9860,6 +10371,13 @@ unsafe extern "system" fn wndproc(
 
         WM_KEYDOWN => {
             let vk = wparam.0 as u16;
+            if vk == b'B' as u16
+                && GetKeyState(VK_CONTROL.0 as i32) < 0
+                && GetKeyState(VK_SHIFT.0 as i32) < 0
+            {
+                state.toggle_command_bar();
+                return LRESULT(0);
+            }
             let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
             let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
 
@@ -10903,15 +11421,14 @@ mod tests {
     }
 
     #[test]
-    fn test_drive_meter_segments() {
-        assert_eq!(drive_meter_segments(0.0), (0, 0));
-        assert_eq!(drive_meter_segments(0.02), (1, 0));
-        assert_eq!(drive_meter_segments(0.50), (5, 0));
-        assert_eq!(drive_meter_segments(0.79), (8, 0));
-        assert_eq!(drive_meter_segments(0.80), (8, 1));
-        assert_eq!(drive_meter_segments(0.90), (9, 2));
-        assert_eq!(drive_meter_segments(1.2), (10, 2));
-        assert_eq!(drive_meter_segments(f32::NAN), (0, 0));
+    fn test_unified_chrome_heights_and_caption_hits() {
+        assert_eq!(chrome_body_top(false), 78.0);
+        assert_eq!(chrome_body_top(true), 110.0);
+        assert!(caption_btn_at(900.0, 10.0, 1000.0) == ToolbarHover::WinMin);
+        assert!(caption_btn_at(940.0, 10.0, 1000.0) == ToolbarHover::WinMax);
+        assert!(caption_btn_at(990.0, 10.0, 1000.0) == ToolbarHover::WinClose);
+        assert!(caption_btn_at(800.0, 10.0, 1000.0) == ToolbarHover::None);
+        assert!(caption_btn_at(990.0, 42.0, 1000.0) == ToolbarHover::None);
     }
 
     #[test]

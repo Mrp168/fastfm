@@ -52,6 +52,7 @@ pub struct AppConfig {
     pub row_height: f32,
     pub show_sidebar: bool,
     pub show_statusbar: bool,
+    pub show_command_bar: bool,
     pub show_hidden: bool,
     pub single_click_open: bool,
     pub confirm_delete: bool,
@@ -343,6 +344,7 @@ impl AppConfig {
             row_height: 28.0,
             show_sidebar: true,
             show_statusbar: true,
+            show_command_bar: true,
             show_hidden: true,
             single_click_open: false,
             confirm_delete: true,
@@ -380,6 +382,7 @@ impl AppConfig {
                 "dark_titlebar" => cfg.is_dark = v.eq_ignore_ascii_case("true"),
                 "show_sidebar" => cfg.show_sidebar = v.eq_ignore_ascii_case("true"),
                 "show_statusbar" => cfg.show_statusbar = v.eq_ignore_ascii_case("true"),
+                "show_command_bar" => cfg.show_command_bar = v.eq_ignore_ascii_case("true"),
                 "show_hidden" => cfg.show_hidden = v.eq_ignore_ascii_case("true"),
                 "single_click_open" => cfg.single_click_open = v.eq_ignore_ascii_case("true"),
                 "confirm_delete" => cfg.confirm_delete = v.eq_ignore_ascii_case("true"),
@@ -511,6 +514,7 @@ impl AppConfig {
              theme = \"{}\"\n\
              show_sidebar = {}\n\
              show_statusbar = {}\n\
+             show_command_bar = {}\n\
              row_height = {:.0}\n\
              font_size = {:.1}\n\
              font_ui = \"{}\"\n\
@@ -538,6 +542,7 @@ impl AppConfig {
             self.theme_name,
             self.show_sidebar,
             self.show_statusbar,
+            self.show_command_bar,
             self.row_height,
             self.font_size,
             self.font_ui,
