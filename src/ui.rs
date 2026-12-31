@@ -1271,6 +1271,7 @@ enum ToolbarHover {
     WinMax,
     WinClose,
     Breadcrumb(usize),
+    BreadcrumbChevron(usize),
     PcSearch,
     Split,
     Preview,
@@ -1740,6 +1741,8 @@ struct AppState {
     addr_edit: String,
     addr_edit_utf16: Vec<u16>,
     addr_select_all: bool,
+    addr_ac_matches: Vec<String>,
+    addr_ac_idx: usize,
     inline_text: String,
     inline_utf16: Vec<u16>,
     inline_select_len: usize,
@@ -1760,6 +1763,7 @@ struct AppState {
     pressed_header: Option<(bool, SortKey)>,
     shell_open_results: std::sync::Arc<std::sync::Mutex<Vec<ShellOpenOutcome>>>,
     crumb_hits: Vec<(f32, f32, PathBuf, usize)>,
+    crumb_chev_hits: Vec<(f32, f32, i32, i32, PathBuf, usize, Option<String>)>,
     dragging_thumb: bool,
     dragging_pane_right: bool,
     drag_offset_y: f32,
@@ -5076,15 +5080,103 @@ impl AppState {
         self.focus = FocusMode::AddressBar;
         self.addr_edit = self.tab().dir.to_string_lossy().into_owned();
         self.addr_select_all = true;
+        self.addr_ac_matches.clear();
+        self.addr_ac_idx = 0;
         self.sync_addr_utf16();
         self.invalidate();
     }
 
     fn sync_addr_utf16(&mut self) {
-        self.addr_edit_utf16 = format!("{}|", self.addr_edit).encode_utf16().collect();
+        if self.addr_ac_matches.len() > 1 {
+            self.addr_edit_utf16 = format!(
+                "{}|   [{}/{}]",
+                self.addr_edit,
+                self.addr_ac_idx + 1,
+                self.addr_ac_matches.len()
+            )
+            .encode_utf16()
+            .collect();
+        } else {
+            self.addr_edit_utf16 = format!("{}|", self.addr_edit).encode_utf16().collect();
+        }
+    }
+
+    fn clear_addr_autocomplete(&mut self) {
+        self.addr_ac_matches.clear();
+        self.addr_ac_idx = 0;
+    }
+
+    fn addr_autocomplete(&mut self, reverse: bool) {
+        if self.addr_ac_matches.is_empty() {
+            let base_dir = self.tab().dir.clone();
+            let matches = complete_dir_prefix(&self.addr_edit, &base_dir, self.config.show_hidden);
+            if matches.is_empty() {
+                return;
+            }
+            if matches.len() == 1 {
+                let mut chosen = matches[0].clone();
+                if !chosen.ends_with('\\') {
+                    chosen.push('\\');
+                }
+                self.addr_edit = chosen;
+                self.addr_select_all = false;
+                self.clear_addr_autocomplete();
+                self.sync_addr_utf16();
+                self.invalidate();
+                return;
+            }
+            self.addr_ac_matches = matches;
+            self.addr_ac_idx = if reverse {
+                self.addr_ac_matches.len() - 1
+            } else {
+                0
+            };
+        } else {
+            let n = self.addr_ac_matches.len();
+            if reverse {
+                self.addr_ac_idx = (self.addr_ac_idx + n - 1) % n;
+            } else {
+                self.addr_ac_idx = (self.addr_ac_idx + 1) % n;
+            }
+        }
+        self.addr_edit = self.addr_ac_matches[self.addr_ac_idx].clone();
+        self.addr_select_all = false;
+        self.sync_addr_utf16();
+        self.invalidate();
+    }
+
+    fn open_breadcrumb_menu(
+        &mut self,
+        client_x: i32,
+        client_y: i32,
+        dir: &Path,
+        active_child: Option<&str>,
+    ) {
+        if !dir.is_dir() {
+            return;
+        }
+        let entries = list_breadcrumb_subdirs(dir, self.config.show_hidden);
+        let mut pt = windows::Win32::Foundation::POINT {
+            x: client_x,
+            y: client_y,
+        };
+        unsafe {
+            ClientToScreen(self.hwnd.0, &mut pt);
+        }
+        if let Some(picked) = crate::menu::show_breadcrumb_menu(
+            self.hwnd,
+            pt.x,
+            pt.y,
+            &entries,
+            active_child,
+        ) {
+            self.status_flash = None;
+            self.navigate(picked, true);
+        }
     }
 
     fn commit_addr_edit(&mut self) {
+        self.clear_addr_autocomplete();
         let trimmed = self.addr_edit.trim().trim_matches('"');
         if !trimmed.is_empty() {
             self.status_flash = None;
@@ -5555,6 +5647,7 @@ impl AppState {
             };
             let icons = &mut self.icons;
             let crumb_hits = &mut self.crumb_hits;
+        let crumb_chev_hits = &mut self.crumb_chev_hits;
             let orig_font = SelectObject(dc, gdi.font_ui);
             let r_pill = s_px(6.0, scale).max(4);
             let r_sm = s_px(4.0, scale).max(3);
@@ -5766,6 +5859,7 @@ impl AppState {
             SetTextColor(dc, gdi.colors.text);
             if creating_folder || entering_pwd || naming_zip {
                 crumb_hits.clear();
+                crumb_chev_hits.clear();
                 let mut label_buf = [0u16; 16];
                 let lbl: &[u8] = if entering_pwd {
                     b"Password: "
@@ -5793,6 +5887,7 @@ impl AppState {
                 );
             } else if editing_addr {
                 crumb_hits.clear();
+                crumb_chev_hits.clear();
                 draw_text(
                     dc,
                     &self.addr_edit_utf16,
@@ -5805,6 +5900,7 @@ impl AppState {
             } else {
                 // Clickable Breadcrumbs
                 crumb_hits.clear();
+                crumb_chev_hits.clear();
                 let crumbs = parse_breadcrumbs(&tab.dir);
                 if crumbs.is_empty() {
                     draw_text(
@@ -5891,11 +5987,48 @@ impl AppState {
                         draw_text(dc, lbl, sx1 + pad_h, ay1, sx2 - pad_h, ay2, DT_BASE | DT_LEFT);
                         crumb_hits.push((sx1 as f32 / scale, sx2 as f32 / scale, path.clone(), i));
                         cx = sx2;
-                        if i < last_idx && cx + chev_w < ax2 - s_px(6.0, scale) {
+                        if cx + chev_w < ax2 - s_px(6.0, scale) {
+                            let chev_hov =
+                                self.hovered_toolbar == ToolbarHover::BreadcrumbChevron(i);
+                            if chev_hov {
+                                fill_round_rect(
+                                    dc,
+                                    cx,
+                                    ay1 + s_px(3.0, scale),
+                                    cx + chev_w,
+                                    ay2 - s_px(3.0, scale),
+                                    r_sm,
+                                    gdi.br_hover,
+                                );
+                            }
                             SelectObject(dc, gdi.font_icon_sm);
-                            SetTextColor(dc, gdi.colors.muted);
+                            SetTextColor(
+                                dc,
+                                if chev_hov {
+                                    gdi.colors.text
+                                } else {
+                                    gdi.colors.muted
+                                },
+                            );
                             let chev = [0xE76Cu16];
                             draw_text(dc, &chev, cx, ay1 + 1, cx + chev_w, ay2, DT_BASE | DT_CENTER);
+                            let active_child = if i < last_idx {
+                                crumbs[i + 1]
+                                    .1
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                            } else {
+                                None
+                            };
+                            crumb_chev_hits.push((
+                                cx as f32 / scale,
+                                (cx + chev_w) as f32 / scale,
+                                cx,
+                                ay2,
+                                path.clone(),
+                                i,
+                                active_child,
+                            ));
                             cx += chev_w;
                         }
                     }
@@ -7973,6 +8106,8 @@ pub fn run(initial_dir: &str) -> Result<()> {
             addr_edit: String::new(),
             addr_edit_utf16: Vec::new(),
             addr_select_all: false,
+            addr_ac_matches: Vec::new(),
+            addr_ac_idx: 0,
             inline_text: String::new(),
             inline_utf16: Vec::new(),
             inline_select_len: 0,
@@ -7993,6 +8128,7 @@ pub fn run(initial_dir: &str) -> Result<()> {
             pressed_header: None,
             shell_open_results: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             crumb_hits: Vec::new(),
+            crumb_chev_hits: Vec::new(),
             dragging_thumb: false,
             dragging_pane_right: false,
             drag_offset_y: 0.0,
@@ -8620,6 +8756,20 @@ unsafe fn handle_chrome_lbutton_down(
             let addr_rc = state.addr_rect_dip();
             if pt_in_rect(x, y, addr_rc) {
                 if state.focus == FocusMode::List {
+                    if let Some((_, _, px_x, px_y, parent_dir, _, active_child)) = state
+                        .crumb_chev_hits
+                        .iter()
+                        .find(|(c1, c2, _, _, _, _, _)| x >= *c1 && x <= *c2)
+                        .cloned()
+                    {
+                        state.open_breadcrumb_menu(
+                            px_x,
+                            px_y,
+                            &parent_dir,
+                            active_child.as_deref(),
+                        );
+                        return true;
+                    }
                     if let Some(target) = state
                         .crumb_hits
                         .iter()
@@ -8966,6 +9116,7 @@ unsafe fn open_context_menu_safe(
             has_clipboard_files: clipboard_has_files(),
             show_sidebar: show_sb,
             can_open_terminal: folder_target.is_some(),
+            can_open_explorer: !in_zip && !in_recycle && (on_background || sel_count == 1),
             can_pin,
             target_is_pinned,
             active_theme: &active_theme,
@@ -8994,6 +9145,17 @@ unsafe fn open_context_menu_safe(
             FastMenuAction::OpenTerminal => {
                 if let Some(ref target) = folder_target {
                     state.open_terminal_at(target);
+                }
+            }
+            FastMenuAction::OpenInExplorer => {
+                let (target, select_item) = if !on_background && names.len() == 1 {
+                    let p = dir.join(&names[0]);
+                    (p, !single_is_dir)
+                } else {
+                    (dir.clone(), false)
+                };
+                if let Err(e) = crate::win_e_hook::open_in_windows_explorer(&target, select_item) {
+                    eprintln!("[explorer] {e}");
                 }
             }
             FastMenuAction::TogglePinQuickAccess => {
@@ -9784,7 +9946,13 @@ unsafe extern "system" fn wndproc(
                     } else if pt_in_rect(x, y, state.addr_rect_dip())
                         && state.focus == FocusMode::List
                     {
-                        if let Some((_, _, _, idx)) = state
+                        if let Some((_, _, _, _, _, idx, _)) = state
+                            .crumb_chev_hits
+                            .iter()
+                            .find(|(c1, c2, _, _, _, _, _)| x >= *c1 && x <= *c2)
+                        {
+                            new_tb_hov = ToolbarHover::BreadcrumbChevron(*idx);
+                        } else if let Some((_, _, _, idx)) = state
                             .crumb_hits
                             .iter()
                             .find(|(c1, c2, _, _)| x >= *c1 && x <= *c2)
@@ -10683,15 +10851,29 @@ unsafe extern "system" fn wndproc(
                             state.addr_select_all = false;
                         }
                         state.addr_edit.push_str(&clip);
+                        state.clear_addr_autocomplete();
                         state.sync_addr_utf16();
                         state.invalidate();
                     }
                 } else if ctrl && vk == b'A' as u16 {
                     state.addr_select_all = true;
                     state.invalidate();
+                } else if !ctrl && vk == VK_TAB.0 {
+                    state.addr_autocomplete(shift);
+                } else if vk == VK_RIGHT.0 || vk == VK_END.0 {
+                    if state.addr_select_all {
+                        state.addr_select_all = false;
+                        if !state.addr_edit.is_empty() && !state.addr_edit.ends_with('\\') {
+                            state.addr_edit.push('\\');
+                        }
+                        state.clear_addr_autocomplete();
+                        state.sync_addr_utf16();
+                        state.invalidate();
+                    }
                 } else if vk == VK_RETURN.0 {
                     state.commit_addr_edit();
                 } else if vk == VK_ESCAPE.0 {
+                    state.clear_addr_autocomplete();
                     state.focus = FocusMode::List;
                     state.invalidate();
                 } else if vk == VK_BACK.0 {
@@ -10701,6 +10883,7 @@ unsafe extern "system" fn wndproc(
                     } else {
                         state.addr_edit.pop();
                     }
+                    state.clear_addr_autocomplete();
                     state.sync_addr_utf16();
                     state.invalidate();
                 }
@@ -10877,6 +11060,7 @@ unsafe extern "system" fn wndproc(
                                 state.addr_select_all = false;
                             }
                             state.addr_edit.push(ch);
+                            state.clear_addr_autocomplete();
                             state.sync_addr_utf16();
                             state.invalidate();
                         }
@@ -11593,3 +11777,107 @@ unsafe fn draw_marquee_rect(
 
 
 
+
+fn list_breadcrumb_subdirs(dir: &Path, show_hidden: bool) -> Vec<(String, PathBuf)> {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<(String, PathBuf)> = Vec::new();
+    for entry in rd.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        let is_dir = if ft.is_dir() {
+            true
+        } else if ft.is_symlink() {
+            path.is_dir()
+        } else {
+            false
+        };
+        if !is_dir {
+            continue;
+        }
+        if !show_hidden {
+            if let Ok(meta) = entry.metadata() {
+                if (meta.file_attributes() & FILE_ATTRIBUTE_HIDDEN) != 0 {
+                    continue;
+                }
+            }
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        entries.push((name, path));
+        if entries.len() >= 200 {
+            break;
+        }
+    }
+    entries.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
+    entries
+}
+
+fn complete_dir_prefix(input: &str, base_dir: &Path, show_hidden: bool) -> Vec<String> {
+    let raw = input.trim().trim_matches('"');
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    let norm = raw.replace('/', "\\");
+    let (parent, prefix) = if norm.len() == 2
+        && norm.as_bytes()[1] == b':'
+        && norm.as_bytes()[0].is_ascii_alphabetic()
+    {
+        (format!("{norm}\\"), String::new())
+    } else if let Some(sep) = norm.rfind('\\') {
+        (norm[..=sep].to_string(), norm[sep + 1..].to_string())
+    } else {
+        let mut p = base_dir.to_string_lossy().replace('/', "\\");
+        if !p.is_empty() && !p.ends_with('\\') {
+            p.push('\\');
+        }
+        (p, norm)
+    };
+    let prefix_low = prefix.to_ascii_lowercase();
+    let subdirs = list_breadcrumb_subdirs(Path::new(&parent), show_hidden);
+    subdirs
+        .into_iter()
+        .filter(|(name, _)| prefix_low.is_empty() || name.to_ascii_lowercase().starts_with(&prefix_low))
+        .map(|(name, _)| format!("{parent}{name}"))
+        .collect()
+}
+
+#[cfg(test)]
+mod phase1_nav_tests {
+    use super::*;
+
+    #[test]
+    fn test_complete_dir_prefix_and_breadcrumb_subdirs() {
+        let base = std::env::temp_dir().join(format!("fastfm_p1_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("Alpha")).unwrap();
+        std::fs::create_dir_all(base.join("Alps")).unwrap();
+        std::fs::create_dir_all(base.join("Beta")).unwrap();
+        std::fs::write(base.join("AlsoFile.txt"), b"x").unwrap();
+
+        let subdirs = list_breadcrumb_subdirs(&base, true);
+        let names: Vec<&str> = subdirs.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, vec!["Alpha", "Alps", "Beta"]);
+
+        let m_al = complete_dir_prefix(&format!("{}\\al", base.display()), &base, true);
+        assert_eq!(m_al.len(), 2);
+        assert!(m_al[0].ends_with("\\Alpha"));
+        assert!(m_al[1].ends_with("\\Alps"));
+
+        let m_rel = complete_dir_prefix("al", &base, true);
+        assert_eq!(m_rel.len(), 2);
+        assert!(m_rel[0].ends_with("\\Alpha"));
+        assert!(m_rel[1].ends_with("\\Alps"));
+
+        let m_be = complete_dir_prefix(&format!("{}\\be", base.display()), &base, true);
+        assert_eq!(m_be.len(), 1);
+        assert!(m_be[0].ends_with("\\Beta"));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}

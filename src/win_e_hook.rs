@@ -18,6 +18,8 @@ const WM_SYSKEYUP: usize = 0x0105;
 const WM_TIMER: u32 = 0x0113;
 const WM_APP_LAUNCH_WINE: u32 = 0x8061;
 const WM_APP_EXPLORER_WINDOW: u32 = 0x8062;
+const WM_APP_ALLOW_EXPLORER: u32 = 0x8063;
+const WM_APP_LAUNCH_EXPLORER: u32 = 0x8064;
 
 const EXPLORER_POLL_TIMER_ID: usize = 1;
 const EXPLORER_POLL_MS: u32 = 25;
@@ -55,6 +57,7 @@ static HOOK_HWND: AtomicIsize = AtomicIsize::new(0);
 static FORCE_RECHECK_HWND: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static SWALLOW_E_UP: AtomicBool = AtomicBool::new(false);
 static LAST_TRIGGER_MS: AtomicU64 = AtomicU64::new(0);
+static ALLOW_EXPLORER_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -398,6 +401,34 @@ fn wide(s: &str) -> Vec<u16> {
 fn find_hook_window() -> *mut c_void {
     let cls = wide(HOOK_CLASS);
     unsafe { FindWindowExW(HWND_MESSAGE, std::ptr::null_mut(), cls.as_ptr(), std::ptr::null()) }
+}
+
+pub fn allow_next_explorer(duration_ms: u64) {
+    let hwnd = find_hook_window();
+    if !hwnd.is_null() {
+        unsafe {
+            PostMessageW(hwnd, WM_APP_ALLOW_EXPLORER, duration_ms as usize, 0);
+        }
+    }
+}
+
+pub fn open_in_windows_explorer(path: &Path, select_item: bool) -> Result<(), String> {
+    allow_next_explorer(4500);
+    std::thread::sleep(std::time::Duration::from_millis(15));
+    let mut cmd = std::process::Command::new("explorer.exe");
+    let path_str = path.to_string_lossy();
+    if !path_str.is_empty() {
+        if select_item {
+            use std::os::windows::process::CommandExt;
+            let clean = path_str.replace('"', "");
+            cmd.raw_arg(format!("/select,\"{clean}\""));
+        } else {
+            cmd.arg(path);
+        }
+    }
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Failed to open Windows Explorer: {e}"))
 }
 
 pub fn start_hook_daemon(exe_path: &Path) {
@@ -820,6 +851,7 @@ unsafe fn close_explorer_window(wb_app: &ComPtr, hwnd: usize, tab_count: usize) 
 
 fn enqueue_explorer_window(hook_hwnd: *mut c_void, target_hwnd: usize) {
     let now = unsafe { GetTickCount64() };
+    let allow_until = ALLOW_EXPLORER_UNTIL_MS.load(Ordering::SeqCst);
     let mut should_poll = false;
     EXPLORER_WATCHER.with(|cell| {
         let mut w = cell.borrow_mut();
@@ -827,6 +859,13 @@ fn enqueue_explorer_window(hook_hwnd: *mut c_void, target_hwnd: usize) {
             w.handled.retain(|&h, &mut ts| {
                 now.saturating_sub(ts) < 60_000 && unsafe { IsWindow(h as *mut c_void) != 0 }
             });
+        }
+        if now < allow_until {
+            if FORCE_RECHECK_HWND.load(Ordering::Relaxed) == target_hwnd {
+                FORCE_RECHECK_HWND.store(0, Ordering::Relaxed);
+            }
+            w.handled.insert(target_hwnd, now);
+            return;
         }
         if FORCE_RECHECK_HWND.load(Ordering::Relaxed) == target_hwnd {
             FORCE_RECHECK_HWND.store(0, Ordering::Relaxed);
@@ -975,10 +1014,10 @@ unsafe extern "system" fn ll_kbd_proc(code: i32, wparam: usize, lparam: isize) -
             if wparam == WM_KEYDOWN || wparam == WM_SYSKEYDOWN {
                 let win_down = (GetAsyncKeyState(VK_LWIN) as u16 & 0x8000) != 0
                     || (GetAsyncKeyState(VK_RWIN) as u16 & 0x8000) != 0;
-                let other_mod = (GetAsyncKeyState(VK_CONTROL) as u16 & 0x8000) != 0
-                    || (GetAsyncKeyState(VK_MENU) as u16 & 0x8000) != 0
-                    || (GetAsyncKeyState(VK_SHIFT) as u16 & 0x8000) != 0;
-                if win_down && !other_mod {
+                let ctrl_alt_down = (GetAsyncKeyState(VK_CONTROL) as u16 & 0x8000) != 0
+                    || (GetAsyncKeyState(VK_MENU) as u16 & 0x8000) != 0;
+                let shift_down = (GetAsyncKeyState(VK_SHIFT) as u16 & 0x8000) != 0;
+                if win_down && !ctrl_alt_down {
                     SWALLOW_E_UP.store(true, Ordering::SeqCst);
                     // Mask Win key release so Start Menu does not pop open
                     keybd_event(VK_MASK_KEY, 0, 0, 0);
@@ -990,7 +1029,12 @@ unsafe extern "system" fn ll_kbd_proc(code: i32, wparam: usize, lparam: isize) -
                         LAST_TRIGGER_MS.store(now, Ordering::Relaxed);
                         let hwnd = HOOK_HWND.load(Ordering::Relaxed) as *mut c_void;
                         if !hwnd.is_null() {
-                            PostMessageW(hwnd, WM_APP_LAUNCH_WINE, 0, 0);
+                            let msg = if shift_down {
+                                WM_APP_LAUNCH_EXPLORER
+                            } else {
+                                WM_APP_LAUNCH_WINE
+                            };
+                            PostMessageW(hwnd, msg, 0, 0);
                         }
                     }
                     return 1;
@@ -1014,6 +1058,16 @@ unsafe extern "system" fn hook_wndproc(
     match msg {
         WM_APP_LAUNCH_WINE => {
             launch_or_focus_fastfm();
+            0
+        }
+        WM_APP_ALLOW_EXPLORER => {
+            let dur = (wparam as u64).clamp(500, 15_000);
+            ALLOW_EXPLORER_UNTIL_MS.store(GetTickCount64().saturating_add(dur), Ordering::SeqCst);
+            0
+        }
+        WM_APP_LAUNCH_EXPLORER => {
+            ALLOW_EXPLORER_UNTIL_MS.store(GetTickCount64().saturating_add(4500), Ordering::SeqCst);
+            let _ = std::process::Command::new("explorer.exe").spawn();
             0
         }
         WM_APP_EXPLORER_WINDOW => {
