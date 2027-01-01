@@ -130,6 +130,7 @@ const IID_IPERSIST_FOLDER2: Guid = Guid {
 };
 
 #[repr(C)]
+#[derive(Default)]
 struct Variant {
     vt: u16,
     w_reserved1: u16,
@@ -138,17 +139,6 @@ struct Variant {
     data: [usize; 2],
 }
 
-impl Default for Variant {
-    fn default() -> Self {
-        Self {
-            vt: 0,
-            w_reserved1: 0,
-            w_reserved2: 0,
-            w_reserved3: 0,
-            data: [0; 2],
-        }
-    }
-}
 
 impl Drop for Variant {
     fn drop(&mut self) {

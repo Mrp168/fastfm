@@ -91,7 +91,7 @@ impl Scanner {
             if hmod.is_null() {
                 return Err("Failed to load ntdll.dll".into());
             }
-            let proc = GetProcAddress(hmod, b"NtQueryDirectoryFileEx\0".as_ptr());
+            let proc = GetProcAddress(hmod, c"NtQueryDirectoryFileEx".as_ptr().cast::<u8>());
             if proc.is_null() {
                 return Err("NtQueryDirectoryFileEx not found".into());
             }

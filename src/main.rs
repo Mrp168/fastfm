@@ -411,7 +411,7 @@ fn run_bench_copy_10k(custom_root: Option<&str>) -> i32 {
         for i in 0..100usize {
             let _ = File::create(w_src.join(format!("w_{i:03}.txt")));
         }
-        let _ = ops::bench_parallel_copy_mode(&[w_src.clone()], &w_dst, ops::CopyBenchMode::NtFull);
+        let _ = ops::bench_parallel_copy_mode(std::slice::from_ref(&w_src), &w_dst, ops::CopyBenchMode::NtFull);
         let _ = fs::remove_dir_all(&w_src);
         let _ = fs::remove_dir_all(&w_dst);
     }
@@ -453,7 +453,7 @@ fn run_bench_copy_10k(custom_root: Option<&str>) -> i32 {
             let _ = fs::remove_dir_all(&dst_parent);
             let _ = fs::create_dir_all(&dst_parent);
 
-            let sum = ops::bench_parallel_copy_mode(&[src_dir.clone()], &dst_parent, mode);
+            let sum = ops::bench_parallel_copy_mode(std::slice::from_ref(&src_dir), &dst_parent, mode);
             let secs = (sum.elapsed_ms / 1000.0).max(0.000_001);
             let fps = sum.files as f64 / secs;
             let mb = sum.bytes as f64 / (1024.0 * 1024.0);
@@ -530,7 +530,7 @@ fn run_bench_thread_sweep(custom_root: Option<&str>) -> i32 {
         let w_dst = base.join("_warm");
         let _ = fs::create_dir_all(&w_dst);
         let _ = ops::bench_parallel_copy_threads(
-            &[src_dir.clone()],
+            std::slice::from_ref(&src_dir),
             &w_dst,
             ops::CopyBenchMode::NtFull,
             0,
@@ -564,7 +564,7 @@ fn run_bench_thread_sweep(custom_root: Option<&str>) -> i32 {
             let _ = fs::create_dir_all(&dst_parent);
 
             let sum = ops::bench_parallel_copy_threads(
-                &[src_dir.clone()],
+                std::slice::from_ref(&src_dir),
                 &dst_parent,
                 ops::CopyBenchMode::NtFull,
                 forced_t,

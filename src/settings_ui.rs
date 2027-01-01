@@ -820,6 +820,7 @@ impl SettingsState {
         *y += self.px(30.0);
     }
 
+    #[allow(clippy::too_many_arguments)]
     unsafe fn draw_toggle_row(
         &mut self,
         dc: *mut c_void,
@@ -933,6 +934,7 @@ impl SettingsState {
         *y += rh;
     }
 
+    #[allow(clippy::too_many_arguments)]
     unsafe fn draw_stepper_row(
         &mut self,
         dc: *mut c_void,
@@ -1185,7 +1187,7 @@ pub fn open_settings_window(owner: HWND, cfg: &AppConfig) {
         let hinst = GetModuleHandleW(std::ptr::null());
         let cls = wide("FastFMSettingsWindow");
         if !CLASS_REGISTERED.swap(true, Ordering::SeqCst) {
-            let icon = LoadIconW(hinst, 1 as *const u16);
+            let icon = LoadIconW(hinst, std::ptr::dangling::<u16>());
             let wc = WndClassExW {
                 cb_size: std::mem::size_of::<WndClassExW>() as u32,
                 style: CS_HREDRAW | CS_VREDRAW,

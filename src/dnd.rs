@@ -660,11 +660,14 @@ const HDROP_FORMAT: FormatEtc = FormatEtc {
     tymed: TYMED_HGLOBAL,
 };
 
+pub type OnDropCallback =
+    unsafe fn(*mut c_void, i32, i32, u32, u32, Option<u8>, Vec<PathBuf>) -> u32;
+
 #[derive(Clone, Copy)]
 pub struct DropCallbacks {
     pub on_hover: unsafe fn(*mut c_void, i32, i32, u32, u32, Option<u8>) -> u32,
     pub on_leave: unsafe fn(*mut c_void),
-    pub on_drop: unsafe fn(*mut c_void, i32, i32, u32, u32, Option<u8>, Vec<PathBuf>) -> u32,
+    pub on_drop: OnDropCallback,
 }
 
 #[repr(C)]

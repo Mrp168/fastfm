@@ -237,39 +237,6 @@ pub fn run_shell_int_self_test() -> (bool, String) {
     (ok, format!("copydata_ipc={ipc_ok} | hkcu_keys=2"))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_resolve_shell_namespace_and_mtp_passthrough() {
-        assert_eq!(
-            resolve_shell_namespace("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}").as_deref(),
-            Some("C:\\")
-        );
-        assert!(resolve_shell_namespace("::{f874310e-b6b7-47dc-bc84-b9e6b38f5903}").is_some());
-        assert!(resolve_shell_namespace("shell:::{679f85cb-0220-4080-b29b-5540cc05aab6}").is_some());
-        assert!(resolve_shell_namespace("::{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}").is_some());
-        assert_eq!(
-            resolve_shell_namespace("::{645FF040-5081-101B-9F08-00AA002F954E}").as_deref(),
-            Some(crate::recycle::RECYCLE_BIN_PATH)
-        );
-        // Control Panel, Network, and MTP USB child devices must pass through to Explorer
-        assert!(resolve_shell_namespace("::{26EE0668-A00A-44D7-9371-BEB064C98683}").is_none());
-        assert!(resolve_shell_namespace("::{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}").is_none());
-        assert!(resolve_shell_namespace(
-            "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\\\\\?\\usb#vid_04e8&pid_6860"
-        )
-        .is_none());
-    }
-
-    #[test]
-    fn test_copydata_roundtrip() {
-        let (ok, detail) = run_shell_int_self_test();
-        assert!(ok, "shell_int self-test failed: {detail}");
-    }
-}
-
 fn reg_get_sz(subkey: &str, name: Option<&str>) -> Option<String> {
     let sub_w = to_wide_null(subkey);
     let mut hkey: isize = 0;
@@ -295,7 +262,7 @@ fn reg_get_sz(subkey: &str, name: Option<&str>) -> Option<String> {
         unsafe { RegCloseKey(hkey); }
         return None;
     }
-    let mut buf = vec![0u16; (cb as usize + 1) / 2];
+    let mut buf = vec![0u16; (cb as usize).div_ceil(2)];
     let rc2 = unsafe {
         RegQueryValueExW(
             hkey,
@@ -1015,6 +982,39 @@ pub fn show_properties_dialog(hwnd: *mut c_void, path: &Path) -> bool {
         h_process: std::ptr::null_mut(),
     };
     unsafe { ShellExecuteExW(&mut sei) != 0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_resolve_shell_namespace_and_mtp_passthrough() {
+        assert_eq!(
+            resolve_shell_namespace("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}").as_deref(),
+            Some("C:\\")
+        );
+        assert!(resolve_shell_namespace("::{f874310e-b6b7-47dc-bc84-b9e6b38f5903}").is_some());
+        assert!(resolve_shell_namespace("shell:::{679f85cb-0220-4080-b29b-5540cc05aab6}").is_some());
+        assert!(resolve_shell_namespace("::{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}").is_some());
+        assert_eq!(
+            resolve_shell_namespace("::{645FF040-5081-101B-9F08-00AA002F954E}").as_deref(),
+            Some(crate::recycle::RECYCLE_BIN_PATH)
+        );
+        // Control Panel, Network, and MTP USB child devices must pass through to Explorer
+        assert!(resolve_shell_namespace("::{26EE0668-A00A-44D7-9371-BEB064C98683}").is_none());
+        assert!(resolve_shell_namespace("::{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}").is_none());
+        assert!(resolve_shell_namespace(
+            "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\\\\\?\\usb#vid_04e8&pid_6860"
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn test_copydata_roundtrip() {
+        let (ok, detail) = run_shell_int_self_test();
+        assert!(ok, "shell_int self-test failed: {detail}");
+    }
 }
 
 

@@ -93,7 +93,8 @@ fn find_windows_rc() -> Option<PathBuf> {
         }
     }
 
-    let mut candidates: Vec<((u32, u32, u32, u32), usize, PathBuf)> = Vec::new();
+    type SdkCandidate = ((u32, u32, u32, u32), usize, PathBuf);
+    let mut candidates: Vec<SdkCandidate> = Vec::new();
     for root in roots {
         if !root.is_dir() {
             continue;

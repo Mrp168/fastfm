@@ -1979,6 +1979,7 @@ impl<W: Write> Write for CountingWriter<'_, W> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_local_header<W: Write>(
     w: &mut W,
     name_bytes: &[u8],

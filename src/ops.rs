@@ -385,11 +385,10 @@ pub fn clipboard_set_dir_items(
             CloseClipboard();
             return Err("SetClipboardData(CF_HDROP) failed".into());
         }
-        if !h_eff.is_null() && fmt_eff != 0 {
-            if SetClipboardData(fmt_eff, h_eff).is_null() {
+        if !h_eff.is_null() && fmt_eff != 0
+            && SetClipboardData(fmt_eff, h_eff).is_null() {
                 GlobalFree(h_eff);
             }
-        }
         CloseClipboard();
     }
     Ok(())
@@ -2026,6 +2025,7 @@ fn copy_file_ex_wide(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn copy_file_relative_nt(
     src_dir: *mut c_void,
     dst_dir: *mut c_void,

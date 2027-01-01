@@ -786,9 +786,9 @@ impl DialogState {
         let row_h = self.px(ROW_H_DIP);
         let list_top = hdr_h + 1 + self.px(LIST_PAD_Y_DIP);
 
-        for i in 0..3 {
+        for (i, row) in self.rc_rows.iter_mut().take(3).enumerate() {
             let y = list_top + (i as i32) * row_h;
-            self.rc_rows[i] = Rect {
+            *row = Rect {
                 left: 0,
                 top: y,
                 right: w,
@@ -818,8 +818,8 @@ impl DialogState {
     }
 
     fn hit_test(&self, x: i32, y: i32) -> HitTarget {
-        for i in 0..3 {
-            if pt_in(x, y, self.rc_rows[i]) {
+        for (i, &row) in self.rc_rows.iter().take(3).enumerate() {
+            if pt_in(x, y, row) {
                 return HitTarget::Row(i);
             }
         }
@@ -1590,7 +1590,10 @@ pub fn prompt_conflict(
             }
 
             let mut msg = Msg::default();
-            while !state.done {
+            loop {
+                if std::ptr::read_volatile(&state.done) {
+                    break;
+                }
                 let r = GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0);
                 if r <= 0 {
                     break;
@@ -1647,13 +1650,13 @@ mod tests {
         assert_eq!(plan_skip.len(), 1);
         assert_eq!(plan_skip[0].src, s3);
 
-        let plan_cancel = plan_conflicts_with(&[s1.clone()], &dst_dir, false, |_, _, _, _| {
+        let plan_cancel = plan_conflicts_with(std::slice::from_ref(&s1), &dst_dir, false, |_, _, _, _| {
             ConflictPromptResult { action: ConflictAction::Cancel, apply_to_all: false }
         });
         assert!(plan_cancel.is_none());
 
         let mut same_prompts = 0usize;
-        let plan_same = plan_conflicts_with(&[s1.clone()], &src_dir, false, |_, _, _, _| {
+        let plan_same = plan_conflicts_with(std::slice::from_ref(&s1), &src_dir, false, |_, _, _, _| {
             same_prompts += 1;
             ConflictPromptResult { action: ConflictAction::Cancel, apply_to_all: false }
         }).unwrap();

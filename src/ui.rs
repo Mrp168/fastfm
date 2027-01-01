@@ -165,6 +165,7 @@ unsafe fn fill_round_rect(
     SelectObject(dc, old_brush);
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn draw_round_box(
     dc: *mut c_void,
     x1: i32,
@@ -966,7 +967,7 @@ struct Selection {
 
 impl Selection {
     fn reset(&mut self, entry_count: usize) {
-        let words = (entry_count + 63) / 64;
+        let words = entry_count.div_ceil(64);
         self.bits.clear();
         self.bits.resize(words, 0);
         self.count = 0;
@@ -1036,8 +1037,8 @@ impl Selection {
         } else {
             (target, anchor)
         };
-        for r in lo..=hi {
-            self.set(view[r], true);
+        for &idx in &view[lo..=hi] {
+            self.set(idx, true);
         }
         self.anchor = Some(anchor);
         self.cursor = Some(target);
@@ -1335,7 +1336,7 @@ struct ShelfLayout {
     bar: (f32, f32, f32, f32),
     header: (f32, f32, f32, f32),
     chips_area: (f32, f32, f32, f32),
-    chips: Vec<(usize, (f32, f32, f32, f32), (f32, f32, f32, f32))>,
+    chips: Vec<ChipHit>,
     overflow_count: usize,
     overflow_rect: Option<(f32, f32, f32, f32)>,
     btn_copy: (f32, f32, f32, f32),
@@ -1864,7 +1865,7 @@ struct AppState {
     pressed_header: Option<(bool, SortKey)>,
     shell_open_results: std::sync::Arc<std::sync::Mutex<Vec<ShellOpenOutcome>>>,
     crumb_hits: Vec<(f32, f32, PathBuf, usize)>,
-    crumb_chev_hits: Vec<(f32, f32, i32, i32, PathBuf, usize, Option<String>)>,
+    crumb_chev_hits: Vec<CrumbChevHit>,
     dragging_thumb: bool,
     dragging_pane_right: bool,
     drag_offset_y: f32,
@@ -1901,8 +1902,13 @@ struct AppState {
     last_scroll_tick: Instant,
     mouse_tracked: bool,
     folder_views: std::collections::HashMap<String, (f32, Option<String>)>,
-    deferred_initial_dir_sizes: Option<(u64, u64, Vec<(u32, PathBuf)>)>,
+    deferred_initial_dir_sizes: Option<DeferredDirSizes>,
 }
+
+type RectF = (f32, f32, f32, f32);
+type ChipHit = (usize, RectF, RectF);
+type CrumbChevHit = (f32, f32, i32, i32, PathBuf, usize, Option<String>);
+type DeferredDirSizes = (u64, u64, Vec<(u32, PathBuf)>);
 
 impl AppState {
     #[inline]
@@ -2431,8 +2437,8 @@ impl AppState {
 
     #[inline]
     fn tab_mut(&mut self) -> &mut Tab {
-        if self.right_active && self.right_tab.is_some() {
-            return self.right_tab.as_mut().unwrap();
+        if let (true, Some(rt)) = (self.right_active, self.right_tab.as_mut()) {
+            return rt;
         }
         &mut self.tabs[self.active_tab]
     }
@@ -2473,10 +2479,10 @@ impl AppState {
     fn recycle_bar_layout_dip(
         &self,
     ) -> Option<(
-        (f32, f32, f32, f32),
-        (f32, f32, f32, f32),
-        (f32, f32, f32, f32),
-        (f32, f32, f32, f32),
+        RectF,
+        RectF,
+        RectF,
+        RectF,
     )> {
         if !self.has_recycle_bar() {
             return None;
@@ -2755,6 +2761,7 @@ impl AppState {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn paint_preview_pane(
         gdi: &GdiRenderer,
         preview: &crate::preview::PreviewData,
@@ -3678,8 +3685,8 @@ impl AppState {
         let list_bot = self.list_bottom();
         if y >= self.body_top() && y < list_bot {
             if let Some(is_r) = self.pane_at_x(x) {
-                let t = if is_r && self.right_tab.is_some() {
-                    self.right_tab.as_ref().unwrap()
+                let t = if is_r {
+                    self.right_tab.as_ref().unwrap_or(&self.tabs[self.active_tab])
                 } else {
                     &self.tabs[self.active_tab]
                 };
@@ -5755,8 +5762,8 @@ impl AppState {
             self.gdi.ensure_backbuffer(screen_dc, px_w, px_h);
             let dc = self.gdi.mem_dc;
             let gdi = &self.gdi;
-            let tab = if self.right_active && self.right_tab.is_some() {
-                self.right_tab.as_ref().unwrap()
+            let tab = if self.right_active {
+                self.right_tab.as_ref().unwrap_or(&self.tabs[self.active_tab])
             } else {
                 &self.tabs[self.active_tab]
             };
@@ -8068,7 +8075,7 @@ pub fn run(initial_dir: &str) -> Result<()> {
 
         let app_icon = windows::Win32::UI::WindowsAndMessaging::LoadIconW(
             Some(hinst),
-            windows::core::PCWSTR(1 as *const u16),
+            windows::core::PCWSTR(std::ptr::dangling::<u16>()),
         )
         .unwrap_or_default();
 
@@ -8829,7 +8836,7 @@ unsafe fn handle_chrome_lbutton_down(
             return true;
         }
         if y < cmd_top {
-            if x >= 8.0 && x < NAV_AREA_W - 4.0 {
+            if (8.0..NAV_AREA_W - 4.0).contains(&x) {
                 let bi = ((x - 8.0) / (NAV_BTN_W + 2.0)).floor() as usize;
                 match bi {
                     0 => {
@@ -9859,7 +9866,7 @@ unsafe extern "system" fn wndproc(
                         state.col_date_w,
                         is_rec,
                     );
-                    let max_size = ((pane_inner_right - size_left - if show_date { state.col_date_w } else { 0.0 } - orig_res).max(64.0)).min(240.0);
+                    let max_size = (pane_inner_right - size_left - if show_date { state.col_date_w } else { 0.0 } - orig_res).clamp(64.0, 240.0);
                     let w = (x - size_left).clamp(64.0, max_size).round();
                     state.col_size_w = w;
                     LIVE_SIZE_COL_W.store(w as i32, std::sync::atomic::Ordering::Relaxed);
@@ -9872,7 +9879,7 @@ unsafe extern "system" fn wndproc(
                         state.col_date_w,
                         is_rec,
                     );
-                    let max_date = ((pane_inner_right - date_left - orig_res).max(96.0)).min(260.0);
+                    let max_date = (pane_inner_right - date_left - orig_res).clamp(96.0, 260.0);
                     let w = (x - date_left).clamp(96.0, max_date).round();
                     state.col_date_w = w;
                     LIVE_DATE_COL_W.store(w as i32, std::sync::atomic::Ordering::Relaxed);
@@ -9885,7 +9892,7 @@ unsafe extern "system" fn wndproc(
                         state.col_date_w,
                         true,
                     );
-                    let max_orig = ((pane_inner_right - date_right).max(100.0)).min(520.0);
+                    let max_orig = (pane_inner_right - date_right).clamp(100.0, 520.0);
                     let w = (x - date_right).clamp(100.0, max_orig).round();
                     state.col_orig_w = w;
                     LIVE_ORIG_COL_W.store(w as i32, std::sync::atomic::Ordering::Relaxed);
@@ -9985,8 +9992,8 @@ unsafe extern "system" fn wndproc(
                 return LRESULT(0);
             }
             if state.dragging_thumb {
-                let target_tab = if state.dragging_pane_right && state.right_tab.is_some() {
-                    state.right_tab.as_ref().unwrap()
+                let target_tab = if state.dragging_pane_right {
+                    state.right_tab.as_ref().unwrap_or(&state.tabs[state.active_tab])
                 } else {
                     &state.tabs[state.active_tab]
                 };
@@ -10051,7 +10058,7 @@ unsafe extern "system" fn wndproc(
                 } else if pt_in_rect(x, y, state.cmd_toggle_rect_dip()) {
                     new_tb_hov = ToolbarHover::CmdBarToggle;
                 } else if y < cmd_top {
-                    if x >= 8.0 && x < NAV_AREA_W - 4.0 {
+                    if (8.0..NAV_AREA_W - 4.0).contains(&x) {
                         let bi = ((x - 8.0) / (NAV_BTN_W + 2.0)).floor() as usize;
                         new_tb_hov = match bi {
                             0 => ToolbarHover::NavBack,
@@ -10116,7 +10123,7 @@ unsafe extern "system" fn wndproc(
             let (new_row_hov, new_pane_r) = if let Some(is_r) = pane_opt {
                 let (hp_left, hp_right) = state.pane_bounds_dip(is_r);
                 let hp_is_rec = if is_r {
-                    state.right_tab.as_ref().map_or(false, |t| t.is_recycle)
+                    state.right_tab.as_ref().is_some_and(|t| t.is_recycle)
                 } else {
                     state.tab().is_recycle
                 };
@@ -10140,8 +10147,8 @@ unsafe extern "system" fn wndproc(
                     }
                 }
                 if y >= list_top && y < list_bot && x <= table_right + 4.0 {
-                    let t = if is_r && state.right_tab.is_some() {
-                        state.right_tab.as_ref().unwrap()
+                    let t = if is_r {
+                        state.right_tab.as_ref().unwrap_or(&state.tabs[state.active_tab])
                     } else {
                         &state.tabs[state.active_tab]
                     };
@@ -10221,7 +10228,7 @@ unsafe extern "system" fn wndproc(
             if let Some(is_r) = state.pane_at_x(x) {
                 let (mp_left, mp_right) = state.pane_bounds_dip(is_r);
                 let mp_is_rec = if is_r {
-                    state.right_tab.as_ref().map_or(false, |t| t.is_recycle)
+                    state.right_tab.as_ref().is_some_and(|t| t.is_recycle)
                 } else {
                     state.tab().is_recycle
                 };
@@ -10234,8 +10241,8 @@ unsafe extern "system" fn wndproc(
                     mp_is_rec,
                 );
                 if y >= list_top && y < list_bot && x <= table_right + 4.0 {
-                    let t = if is_r && state.right_tab.is_some() {
-                        state.right_tab.as_ref().unwrap()
+                    let t = if is_r {
+                        state.right_tab.as_ref().unwrap_or(&state.tabs[state.active_tab])
                     } else {
                         &state.tabs[state.active_tab]
                     };
@@ -10484,11 +10491,11 @@ unsafe extern "system" fn wndproc(
 
         crate::settings_ui::WM_APP_SETTINGS_CHANGED => {
             state.apply_settings_reload();
-            return LRESULT(0);
+            LRESULT(0)
         }
         crate::settings_ui::WM_APP_OPEN_CONFIG_FILE => {
             state.open_config_in_editor();
-            return LRESULT(0);
+            LRESULT(0)
         }
         WM_LBUTTONDBLCLK => {
             if state.focus != FocusMode::GlobalSearch {
@@ -10568,7 +10575,7 @@ unsafe extern "system" fn wndproc(
             if let Some(is_r) = state.pane_at_x(x) {
                 let (dp_left, dp_right) = state.pane_bounds_dip(is_r);
                 let dp_is_rec = if is_r {
-                    state.right_tab.as_ref().map_or(false, |t| t.is_recycle)
+                    state.right_tab.as_ref().is_some_and(|t| t.is_recycle)
                 } else {
                     state.tab().is_recycle
                 };
@@ -11354,9 +11361,9 @@ fn run_diagnostics(test_open: bool) -> i32 {
     let c1 = parse_breadcrumbs(Path::new(r"C:\"));
     let c2 = parse_breadcrumbs(Path::new(r"C:\Users\mahan\fastfm\"));
     let crumb_ok = c1.len() == 1
-        && c1[0].1 == PathBuf::from(r"C:\")
+        && c1[0].1 == *r"C:\"
         && c2.len() == 4
-        && c2[3].1 == PathBuf::from(r"C:\Users\mahan\fastfm");
+        && c2[3].1 == *r"C:\Users\mahan\fastfm";
     record(
         "T02_breadcrumbs",
         crumb_ok,
@@ -11738,7 +11745,7 @@ mod tests {
     #[test]
     fn test_format_scan_ms() {
         assert_eq!(format_scan_ms(0.04), "<0.1 ms");
-        assert_eq!(format_scan_ms(3.14), "3.1 ms");
+        assert_eq!(format_scan_ms(3.12), "3.1 ms");
         assert_eq!(format_scan_ms(9.94), "9.9 ms");
         assert_eq!(format_scan_ms(12.6), "13 ms");
     }
@@ -11934,7 +11941,7 @@ fn list_breadcrumb_subdirs(dir: &Path, show_hidden: bool) -> Vec<(String, PathBu
             break;
         }
     }
-    entries.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
+    entries.sort_by_key(|a| a.0.to_ascii_lowercase());
     entries
 }
 
