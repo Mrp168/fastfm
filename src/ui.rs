@@ -508,6 +508,17 @@ extern "system" {
     ) -> *mut c_void;
     fn SetBkMode(hdc: *mut c_void, mode: i32) -> i32;
     fn SetTextColor(hdc: *mut c_void, color: u32) -> u32;
+    fn SetTextAlign(hdc: *mut c_void, align: u32) -> u32;
+    fn ExtTextOutW(
+        hdc: *mut c_void,
+        x: i32,
+        y: i32,
+        options: u32,
+        lprect: *const GdiRect,
+        lpstring: *const u16,
+        c: u32,
+        lpdx: *const i32,
+    ) -> i32;
     fn BitBlt(
         hdc: *mut c_void,
         x: i32,
@@ -1357,6 +1368,8 @@ struct GdiRenderer {
     font_small: *mut c_void,
     font_icon: *mut c_void,
     font_icon_sm: *mut c_void,
+    font_ui_h: i32,
+    font_mono_h: i32,
     colors: ThemeColors,
     pen_border: *mut c_void,
     pen_accent: *mut c_void,
@@ -1403,6 +1416,8 @@ impl GdiRenderer {
                 font_small: std::ptr::null_mut(),
                 font_icon: std::ptr::null_mut(),
                 font_icon_sm: std::ptr::null_mut(),
+                font_ui_h: 0,
+                font_mono_h: 0,
                 colors: cfg.colors,
                 pen_border: std::ptr::null_mut(),
                 pen_accent: std::ptr::null_mut(),
@@ -1551,6 +1566,21 @@ impl GdiRenderer {
         self.font_small = Self::make_font(&self.font_ui_face, (11.0 * fs_scale).clamp(9.0, 17.0), dpi, FW_NORMAL);
         self.font_icon = Self::make_font("Segoe Fluent Icons", 13.5, dpi, FW_NORMAL);
         self.font_icon_sm = Self::make_font("Segoe Fluent Icons", 10.5, dpi, FW_NORMAL);
+        let probe_dc = CreateCompatibleDC(std::ptr::null_mut());
+        if !probe_dc.is_null() {
+            let sample = [b'A' as u16];
+            let mut sz = GdiSize::default();
+            let old = SelectObject(probe_dc, self.font_ui);
+            if GetTextExtentPoint32W(probe_dc, sample.as_ptr(), 1, &mut sz) != 0 {
+                self.font_ui_h = sz.cy;
+            }
+            SelectObject(probe_dc, self.font_mono);
+            if GetTextExtentPoint32W(probe_dc, sample.as_ptr(), 1, &mut sz) != 0 {
+                self.font_mono_h = sz.cy;
+            }
+            SelectObject(probe_dc, old);
+            DeleteDC(probe_dc);
+        }
         self.font_dpi = dpi;
     }
 
@@ -1666,6 +1696,11 @@ unsafe fn frame_rect(dc: *mut c_void, l: i32, t: i32, r: i32, b: i32, br: *mut c
     FrameRect(dc, &rc, br);
 }
 
+const ETO_CLIPPED: u32 = 0x0004;
+const TA_LEFT: u32 = 0x0000;
+const TA_RIGHT: u32 = 0x0002;
+const TA_TOP: u32 = 0x0000;
+
 #[inline]
 unsafe fn draw_text(
     dc: *mut c_void,
@@ -1686,6 +1721,72 @@ unsafe fn draw_text(
         bottom: b,
     };
     DrawTextW(dc, text.as_ptr(), text.len() as i32, &mut rc, flags);
+}
+
+#[inline]
+unsafe fn draw_text_eto_left(
+    dc: *mut c_void,
+    text: &[u16],
+    l: i32,
+    t: i32,
+    r: i32,
+    b: i32,
+    font_h: i32,
+) {
+    if text.is_empty() || r <= l || b <= t {
+        return;
+    }
+    let rc = GdiRect {
+        left: l,
+        top: t,
+        right: r,
+        bottom: b,
+    };
+    let y = t + ((b - t) - font_h) / 2;
+    ExtTextOutW(
+        dc,
+        l,
+        y,
+        ETO_CLIPPED,
+        &rc,
+        text.as_ptr(),
+        text.len() as u32,
+        std::ptr::null(),
+    );
+}
+
+#[inline]
+unsafe fn draw_text_eto_right(
+    dc: *mut c_void,
+    text: &[u16],
+    l: i32,
+    t: i32,
+    r: i32,
+    b: i32,
+    font_h: i32,
+) {
+    if text.is_empty() || r <= l || b <= t {
+        return;
+    }
+    let rc = GdiRect {
+        left: l,
+        top: t,
+        right: r,
+        bottom: b,
+    };
+    let y = t + ((b - t) - font_h) / 2;
+    SetTextAlign(dc, TA_RIGHT | TA_TOP);
+    ExtTextOutW(
+        dc,
+        r,
+        y,
+        ETO_CLIPPED,
+        &rc,
+        text.as_ptr(),
+        text.len() as u32,
+        std::ptr::null(),
+    );
+    SetTextAlign(dc, TA_LEFT | TA_TOP);
 }
 
 fn char_to_byte(s: &str, char_idx: usize) -> usize {
@@ -7523,7 +7624,7 @@ unsafe fn draw_file_pane(
                 let mut stem_size = GdiSize::default();
                 GetTextExtentPoint32W(dc, stem.as_ptr(), stem.len() as i32, &mut stem_size);
                 if name_right_px - name_left_px >= stem_size.cx + pad4 {
-                    draw_text(dc, stem, name_left_px, y1, name_right_px, y2, DT_BASE | DT_LEFT);
+                    draw_text_eto_left(dc, stem, name_left_px, y1, name_right_px, y2, gdi.font_ui_h);
                     SetTextColor(dc, gdi.colors.muted);
                     draw_text(
                         dc,
@@ -7588,14 +7689,14 @@ unsafe fn draw_file_pane(
             }
         }
 
-        draw_text(
+        draw_text_eto_right(
             dc,
             &size_buf[..size_len],
             size_left_px,
             y1,
             date_left_px - pad12,
             y2,
-            DT_BASE | DT_RIGHT,
+            gdi.font_mono_h,
         );
 
         if show_date {
@@ -7603,14 +7704,14 @@ unsafe fn draw_file_pane(
                 *tab.listing.modified.get_unchecked(idx as usize),
                 &mut date_buf,
             );
-            draw_text(
+            draw_text_eto_right(
                 dc,
                 &date_buf[..date_len],
                 date_left_px,
                 y1,
                 date_right_px - pad8,
                 y2,
-                DT_BASE | DT_RIGHT,
+                gdi.font_mono_h,
             );
         }
 

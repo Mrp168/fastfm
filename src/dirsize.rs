@@ -266,6 +266,7 @@ struct Shared {
     cache: std::sync::RwLock<HashMap<String, (u64, bool)>>,
     cache_non_empty: AtomicBool,
     mft: Mutex<MftStore>,
+    workers_started: AtomicBool,
 }
 
 pub struct DirSizeWorker {
@@ -283,22 +284,11 @@ impl DirSizeWorker {
             top_len: AtomicUsize::new(0),
             results: Mutex::new(Vec::with_capacity(64)),
             notify_pending: AtomicBool::new(false),
-            cache: std::sync::RwLock::new(HashMap::with_capacity(1024)),
+            cache: std::sync::RwLock::new(HashMap::with_capacity(256)),
             cache_non_empty: AtomicBool::new(false),
             mft: Mutex::new(MftStore::default()),
+            workers_started: AtomicBool::new(false),
         });
-
-        let threads = thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4)
-            .clamp(4, 16);
-
-        for _ in 0..threads {
-            let s = Arc::clone(&shared);
-            thread::spawn(move || {
-                worker_loop(s);
-            });
-        }
 
         Self {
             shared,
@@ -522,6 +512,7 @@ impl DirSizeWorker {
             }
 
             if !fallback_tasks.is_empty() {
+                ensure_workers(&self.shared);
                 {
                     let mut q = self.shared.queue.lock().unwrap();
                     q.top.retain(|t| !t.acc.cancel.load(Ordering::Relaxed));
@@ -553,10 +544,12 @@ impl DirSizeWorker {
             }
         }
         if let Some(pri) = priority_path.and_then(drive_letter_of) {
-            if let Some(pos) = drives.iter().position(|&d| d == pri) {
-                let d = drives.remove(pos);
-                drives.insert(0, d);
+            if drives.contains(&pri) {
+                drives.clear();
+                drives.push(pri);
             }
+        } else if drives.len() > 1 {
+            drives.truncate(1);
         }
         if drives.is_empty() {
             return;
@@ -564,6 +557,7 @@ impl DirSizeWorker {
         let shared = Arc::clone(&self.shared);
         let _ = thread::Builder::new()
             .name("fastfm-mft-prewarm".into())
+            .stack_size(256 * 1024)
             .spawn(move || {
                 for drive in drives {
                     let should_build = {
@@ -658,6 +652,7 @@ fn finish_mft_build(shared: &Arc<Shared>, drive: char) {
     }
 
     if !fallback.is_empty() {
+        ensure_workers(shared);
         {
             let mut q = shared.queue.lock().unwrap();
             for task in fallback {
@@ -669,9 +664,29 @@ fn finish_mft_build(shared: &Arc<Shared>, drive: char) {
     }
 }
 
+fn ensure_workers(shared: &Arc<Shared>) {
+    if shared.workers_started.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let threads = thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(4, 12);
+    for _ in 0..threads {
+        let s = Arc::clone(shared);
+        let _ = thread::Builder::new()
+            .name("fastfm-dirsize".into())
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                worker_loop(s);
+            });
+    }
+}
+
 fn spawn_mft_builder(shared: Arc<Shared>, drive: char) {
     let _ = thread::Builder::new()
         .name(format!("fastfm-mft-{drive}"))
+        .stack_size(256 * 1024)
         .spawn(move || {
             finish_mft_build(&shared, drive);
         });
