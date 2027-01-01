@@ -55,7 +55,7 @@
 
 فایل‌های اجرایی هنوز امضای دیجیتال ندارند، بنابراین Windows SmartScreen ممکن است هنگام اولین اجرا هشدار دهد («More info» ← «Run anyway»). دانلودتان را با `SHA256SUMS.txt` در صفحه انتشار بررسی کنید.
 
-![VirusTotal: هر چهار فایل v0.1.3 بدون شناسایی](docs/virustotal.png)
+![VirusTotal: هر چهار فایل v0.1.3 بدون شناسایی](docs/virustotal-v013.jpg)
 
 گزارش‌های VirusTotal: [x64 MSI](https://www.virustotal.com/gui/file/a781ed37c1a787076d969af105460d5152cbb74b699ba9a2d2406dc85c935487) (0/63) · [x64 portable](https://www.virustotal.com/gui/file/faf4856a7c948f11351704f48c0c9b7e659c1df230f6f9aa9ff30786b1951432) (0/68) · [ARM64 MSI](https://www.virustotal.com/gui/file/dca84c8b8d52bf854d9e4fbcc3ddc4efa7cc6b5fd6fa60ef2c2beb91330a83e7) (0/62) · [ARM64 portable](https://www.virustotal.com/gui/file/6beda698dd172ab6ac8b98b617262c9ff91112a98200af38a96a0b60acb986ab) (0/67)
 
