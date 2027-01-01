@@ -2127,7 +2127,12 @@ fn copy_file_relative_nt(
         }
 
         let mut h_dst: *mut c_void = std::ptr::null_mut();
-        let alloc = expected_size.min(i64::MAX as u64) as i64;
+        // Skip pre-allocation hint for small files (<= 64 KB) to avoid extra MFT extent work
+        let alloc = if expected_size > 65536 {
+            expected_size.min(i64::MAX as u64) as i64
+        } else {
+            0
+        };
         let alloc_ptr = if alloc > 0 { &alloc as *const i64 } else { std::ptr::null() };
         let st_dst = NtCreateFile(
             &mut h_dst,
