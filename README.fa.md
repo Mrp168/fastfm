@@ -8,12 +8,12 @@
 
 بدون فریم‌ورک رابط کاربری. بدون Electron. بدون وب‌ویو. یک فایل اجرایی 3.57 مگابایت (main فعلی)ی که در حالت بیکار فقط 7 تا 12 مگابایت رم مصرف می‌کند.
 
-[![نسخه](https://img.shields.io/badge/version-v0.1.2-2ea44f.svg)](https://github.com/Mrp168/fastfm/releases)
+[![نسخه](https://img.shields.io/badge/version-v0.1.3-2ea44f.svg)](https://github.com/Mrp168/fastfm/releases)
 [![مجوز: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![پلتفرم](https://img.shields.io/badge/platform-Windows%20x64%20%2B%20ARM64-lightgrey.svg)](#دانلود)
 [![ساخت](https://github.com/Mrp168/fastfm/actions/workflows/build.yml/badge.svg)](https://github.com/Mrp168/fastfm/actions/workflows/build.yml)
 
-[![دانلود fastfm برای ویندوز](https://img.shields.io/badge/Download_for_Windows-MSI_Installer_%7C_Portable_ZIP-2ea44f?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/Mrp168/fastfm/releases/tag/v0.1.2)
+[![دانلود fastfm برای ویندوز](https://img.shields.io/badge/Download_for_Windows-MSI_Installer_%7C_Portable_ZIP-2ea44f?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/Mrp168/fastfm/releases/tag/v0.1.3)
 
 | **~27 میلی‌ثانیه** | **7 تا 12 مگابایت** | **0.80 ثانیه** | **0.31 میلی‌ثانیه** |
 | :---: | :---: | :---: | :---: |
@@ -44,20 +44,20 @@
 
 ## دانلود
 
-**[fastfm v0.1.2](https://github.com/Mrp168/fastfm/releases/tag/v0.1.2)** — برای ویندوز x64 و ARM64:
+**[fastfm v0.1.3](https://github.com/Mrp168/fastfm/releases/tag/v0.1.3)** — برای ویندوز x64 و ARM64:
 
 | | نصب‌کننده | قابل‌حمل |
 | --- | --- | --- |
-| Windows x64 | [fastfm-v0.1.2-windows-x64.msi](https://github.com/Mrp168/fastfm/releases/download/v0.1.2/fastfm-v0.1.2-windows-x64.msi) (1.57 MB) | [fastfm-v0.1.2-windows-x64-portable.zip](https://github.com/Mrp168/fastfm/releases/download/v0.1.2/fastfm-v0.1.2-windows-x64-portable.zip) (1.53 MB) |
-| Windows ARM64 | [fastfm-v0.1.2-windows-arm64.msi](https://github.com/Mrp168/fastfm/releases/download/v0.1.2/fastfm-v0.1.2-windows-arm64.msi) (1.47 MB) | [fastfm-v0.1.2-windows-arm64-portable.zip](https://github.com/Mrp168/fastfm/releases/download/v0.1.2/fastfm-v0.1.2-windows-arm64-portable.zip) (1.44 MB) |
+| Windows x64 | [fastfm-v0.1.3-windows-x64.msi](https://github.com/Mrp168/fastfm/releases/download/v0.1.3/fastfm-v0.1.3-windows-x64.msi) (1.58 MB) | [fastfm-v0.1.3-windows-x64-portable.zip](https://github.com/Mrp168/fastfm/releases/download/v0.1.3/fastfm-v0.1.3-windows-x64-portable.zip) (1.54 MB) |
+| Windows ARM64 | [fastfm-v0.1.3-windows-arm64.msi](https://github.com/Mrp168/fastfm/releases/download/v0.1.3/fastfm-v0.1.3-windows-arm64.msi) (1.48 MB) | [fastfm-v0.1.3-windows-arm64-portable.zip](https://github.com/Mrp168/fastfm/releases/download/v0.1.3/fastfm-v0.1.3-windows-arm64-portable.zip) (1.45 MB) |
 
 نسخه قابل‌حمل ZIP نیازی به نصب ندارد — از حالت فشرده خارج کنید و `fastfm.exe` را اجرا کنید.
 
 فایل‌های اجرایی هنوز امضای دیجیتال ندارند، بنابراین Windows SmartScreen ممکن است هنگام اولین اجرا هشدار دهد («More info» ← «Run anyway»). دانلودتان را با `SHA256SUMS.txt` در صفحه انتشار بررسی کنید.
 
-![VirusTotal: هر چهار فایل v0.1.2 بدون شناسایی](docs/virustotal.png)
+![VirusTotal: هر چهار فایل v0.1.3 بدون شناسایی](docs/virustotal-v013.jpg)
 
-گزارش‌های VirusTotal: [x64 MSI](https://www.virustotal.com/gui/file/4d04bd7d80ae6661d835a30a84d4c721efb5e48cdd3549b97636ec6415934054) (0/40) · [x64 portable](https://www.virustotal.com/gui/file/7e727fdc27a3c35c51a93099b1c79bfb3fe9565a37e5a9d35b2e06955f3bd809) (0/68) · [ARM64 MSI](https://www.virustotal.com/gui/file/8f1c10fb0516d6c0fcaa33d92c0dc0f979465e696d4bafcb645323a362cd81b7) (0/62) · [ARM64 portable](https://www.virustotal.com/gui/file/31d54789bb2556099146689afcd3166f56d7517aff95382bc441182e81a04b75) (0/50)
+گزارش‌های VirusTotal: [x64 MSI](https://www.virustotal.com/gui/file/a781ed37c1a787076d969af105460d5152cbb74b699ba9a2d2406dc85c935487) (0/63) · [x64 portable](https://www.virustotal.com/gui/file/faf4856a7c948f11351704f48c0c9b7e659c1df230f6f9aa9ff30786b1951432) (0/68) · [ARM64 MSI](https://www.virustotal.com/gui/file/dca84c8b8d52bf854d9e4fbcc3ddc4efa7cc6b5fd6fa60ef2c2beb91330a83e7) (0/62) · [ARM64 portable](https://www.virustotal.com/gui/file/6beda698dd172ab6ac8b98b617262c9ff91112a98200af38a96a0b60acb986ab) (0/67)
 
 
 fastfm به‌صورت عادی با کاربر استاندارد اجرا می‌شود. اجرا با دسترسی مدیر (administrator) اختیاری است و دسترسی خام به $MFT را برای محاسبه آنی حجم پوشه‌ها فعال می‌کند؛ بقیه چیزها بدون آن هم کار می‌کنند.
@@ -83,7 +83,7 @@ fastfm به‌صورت عادی با کاربر استاندارد اجرا می
 | کپی 10,000 فایل 4 کیلوبایتی ← C: (2 نخ، میانه) | 1.72 ثانیه |
 | ایندکس اندازه MFT، 1,552,390 ورودی (کل سیستم)|1,689.9 میلی‌ثانیه (پس‌زمینه)|
 | رم هنگام شروع | 7 تا 12 مگابایت |
-| اندازه فایل اجرایی | 3.57 مگابایت (main فعلی) (ZIP قابل‌حمل x64: 1.53 مگابایت، نصب‌کننده x64: 1.57 مگابایت) |
+| اندازه فایل اجرایی | 3.57 مگابایت (main فعلی) (ZIP قابل‌حمل x64: 1.54 مگابایت، نصب‌کننده x64: 1.58 مگابایت) |
 
 چند نکته درباره تیونینگ و بهینه‌سازی:
 
@@ -113,7 +113,7 @@ fastfm در برابر Windows File Explorer و دیگر فایل منیجر‌�
 | | fastfm | File Explorer | WinRust | Flux | RustCommander | Stillfeather |
 | --- | --- | --- | --- | --- | --- | --- |
 | پشته | Rust، Win32 + GDI | پوسته بومی ویندوز | Rust، Win32 | Rust، Win32 + Direct2D | Rust، Win32 | Rust، Win32 |
-| اندازه | ZIP قابل‌حمل 1.53 مگابایت / نصب‌کننده 1.57 مگابایت | داخلی ویندوز (فایل اجرایی 3,280 کیلوبایت) | فایل اجرایی فایل منیجر 1,284 کیلوبایت | حدود 2 مگابایت + `7z.dll` | حدود 4.6 مگابایت | برنامه 3.4 مگابایت |
+| اندازه | ZIP قابل‌حمل 1.54 مگابایت / نصب‌کننده 1.58 مگابایت | داخلی ویندوز (فایل اجرایی 3,280 کیلوبایت) | فایل اجرایی فایل منیجر 1,284 کیلوبایت | حدود 2 مگابایت + `7z.dll` | حدود 4.6 مگابایت | برنامه 3.4 مگابایت |
 | پلتفرم‌ها | Windows x64 + ARM64 | Windows x64 + ARM64 | Windows x64 | Windows x64 | Windows x64 | Windows 11 x64 |
 | نصب‌کننده + قابل‌حمل | هر دو | داخلی | نصب‌کننده (کل پوسته) | اسکریپت نصب / قابل‌حمل | ZIP انتشار | نصب‌کننده |
 | آرشیو به‌صورت پوشه | ZIP، چندبخشی | ZIP | ZIP، 7z، RAR، TAR | ZIP، 7z، RAR، TAR، TAR.GZ | ZIP، 7z، TAR، RAR | — |
@@ -127,7 +127,7 @@ fastfm در برابر Windows File Explorer و دیگر فایل منیجر‌�
 
 ## امکانات
 
-- تب‌ها همراه با restore سشن، نمای دوقسمتی (split view)، منوی راست‌کلیک تب (Duplicate / Reopen Closed / Close / Close Others / Close to the Right) *(در نسخه بعدی)*
+- تب‌ها همراه با restore سشن، نمای دوقسمتی (split view)، منوی راست‌کلیک تب (Duplicate / Reopen Closed / Close / Close Others / Close to the Right) 
 - نوار breadcrumb، ستون‌های قابل تغییر اندازه (resizable)، مرتب‌سازی برای هر پوشه، فیلتر و جستجو
 - همگام‌سازی زنده دایرکتوری از طریق USN Journal
 - اندازه‌های فوری پوشه‌ها از طریق ایندکس MFT (تنبل برای هر درایو، کش با سقف مشخص (bounded cache))
@@ -137,7 +137,7 @@ fastfm در برابر Windows File Explorer و دیگر فایل منیجر‌�
 - سطل بازیافت داخلی: مرور، بازیابی (تکی و همه)، خالی‌کردن با نمایش حجم زنده، حذف دائمی و پیش‌نمایش/بازکردن امن فایل‌ها و پوشه‌های بازیافتی با دابل‌کلیک
 - واگرد/ازنو، تغییرنام گروهی
 - یکپارچه‌سازی با منوی راست‌کلیک اکسپلورر (`--install-shell` / `--uninstall-shell`)
-- کشیدن و رها کردن OLE، associationهای فایل در Shell، تم‌ها با رندر مجدد DPI-aware، تم Carbon با نمونه رنگ 3x3 پویا در نوار کناری، پسوندهای کم‌رنگ، فراداده mono، میکرو‌نوار اندازه، نشانگر 10‌بخشی درایو، ریل تأکیدی و بستن تب با hover *(در نسخه بعدی)*
+- کشیدن و رها کردن OLE، associationهای فایل در Shell، تم‌ها با رندر مجدد DPI-aware، تم Carbon با نمونه رنگ 3x3 پویا در نوار کناری، پسوندهای کم‌رنگ، فراداده mono، میکرو‌نوار اندازه، نشانگر 10‌بخشی درایو، ریل تأکیدی و بستن تب با hover 
 - تشخیص و بنچمارک داخلی: `--diag`، `--bench`، `--bench-threads`
 
 بیشتر: [fastfm چطور کار می‌کند](docs/architecture.md) · [میانبرهای صفحه‌کلید](docs/keyboard-shortcuts.md) · [تغییرات](CHANGELOG.md)
