@@ -296,7 +296,7 @@ impl DirListing {
             return;
         }
 
-        let chunk_size = (n + threads - 1) / threads;
+        let chunk_size = n.div_ceil(threads);
         let cmp = |a: u32, b: u32| self.cmp_within_group(a, b, key, ascending);
 
         std::thread::scope(|s| {

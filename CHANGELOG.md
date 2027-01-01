@@ -6,6 +6,23 @@ All notable changes to fastfm are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.4] - 2027-01-01
+
+### Added
+- **Copper** signature theme preset (10th built-in preset: matte volcanic charcoal with brushed copper accents) and first-class **Custom Theme** support in Settings (Ctrl+,) using native Win32 ChooseColorW color pickers (Main, Surface, Accent, Text, Folders) with automatic surface shading and light/dark titlebar detection
+- Native Win32 file-conflict dialog (conflict.rs) with Apply-to-All support and expanded Ctrl+Z undo/redo coverage for file moves and Recycle Bin operations
+- Native Explorer escape hatch, address bar Tab path autocomplete, and breadcrumb dropdown menus
+
+### Changed
+- Enabled fat LTO (lto = "fat") and panic = "abort" in release builds, cutting the x64 release executable by ~25% (3.57 MB -> 2.67 MB / 2,734 KB)
+- Made the dirsize worker pool lazy-initialized, switched list-row text drawing to direct ExtTextOutW, and skipped NTFS pre-allocation hints for small files (<= 64 KB)
+- Added .gitattributes to enforce consistent LF/CRLF line endings across Rust, TOML, Markdown, and PowerShell scripts
+
+### Fixed
+- Fixed config.toml parse_kv truncating quoted #RRGGBB hex colors (and paths containing #) at the first #; AppConfig::save() now preserves custom and overridden hex colors instead of discarding them
+- Fixed a potential LTO optimization hazard in the modal conflict dialog loop by reading state.done via std::ptr::read_volatile
+- Resolved all 69 Clippy warnings across all targets (cargo clippy --all-targets -- -D warnings passes cleanly with 0 warnings)
+
 ## [0.1.3] - 2026-12-30
 
 ### Added

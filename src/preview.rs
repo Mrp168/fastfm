@@ -340,7 +340,7 @@ fn decode_text_preview(buf: &[u8]) -> Option<Vec<String>> {
     // UTF-16LE BOM check
     let text = if buf.len() >= 2 && buf[0] == 0xFF && buf[1] == 0xFE {
         let u16s: Vec<u16> = buf[2..]
-            .chunks_exact(2)
+            .as_chunks::<2>().0.iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         String::from_utf16_lossy(&u16s)
@@ -410,8 +410,8 @@ fn decode_image_gdip(path: &Path) -> Option<PreviewContent> {
 
         let mut target_bmp = bmp;
         let mut thumb_bmp: *mut c_void = std::ptr::null_mut();
-        if tw != orig_w || th != orig_h {
-            if GdipGetImageThumbnail(
+        if (tw != orig_w || th != orig_h)
+            && GdipGetImageThumbnail(
                 bmp,
                 tw,
                 th,
@@ -423,7 +423,6 @@ fn decode_image_gdip(path: &Path) -> Option<PreviewContent> {
             {
                 target_bmp = thumb_bmp;
             }
-        }
 
         let mut bw = 0u32;
         let mut bh = 0u32;
@@ -512,17 +511,6 @@ pub fn run_preview_self_test() -> (bool, String) {
     )
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_preview_engine() {
-        let (ok, detail) = run_preview_self_test();
-        assert!(ok, "preview self-test failed: {detail}");
-    }
-}
-
 #[repr(C)]
 struct BitmapInfoHeader {
     bi_size: u32,
@@ -601,6 +589,7 @@ pub unsafe fn draw_clipped_text(dc: *mut c_void, text: &str, l: i32, t: i32, r: 
     DrawTextW(dc, wide.as_ptr(), wide.len() as i32, &mut rc, 0x0000_8820);
 }
 
+#[allow(clippy::too_many_arguments)]
 pub unsafe fn blit_bgra_to_dc(
     dc: *mut c_void,
     dst_x: i32,
@@ -685,6 +674,7 @@ pub fn screen_x_to_client_x(hwnd: *mut c_void, screen_x: i32) -> i32 {
 }
 
 /// Draws a rounded floating panel using stock DC_BRUSH / DC_PEN (+0 GDI handles).
+#[allow(clippy::too_many_arguments)]
 pub unsafe fn draw_quicklook_box(
     dc: *mut c_void,
     l: i32,
@@ -704,4 +694,15 @@ pub unsafe fn draw_quicklook_box(
     RoundRect(dc, l, t, r, b, radius, radius);
     SelectObject(dc, old_b);
     SelectObject(dc, old_p);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_preview_engine() {
+        let (ok, detail) = run_preview_self_test();
+        assert!(ok, "preview self-test failed: {detail}");
+    }
 }

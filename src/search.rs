@@ -332,8 +332,8 @@ impl MmapBacking {
         let path = dir.join(format!("mft_v1_{}.idx", std::process::id()));
 
         let align8 = |x: usize| (x + 7) & !7;
-        let entries_bytes = entries.len() * std::mem::size_of::<IndexEntry>();
-        let masks_bytes = masks.len() * std::mem::size_of::<u32>();
+        let entries_bytes = std::mem::size_of_val(entries);
+        let masks_bytes = std::mem::size_of_val(masks);
         let names_bytes = names.len();
 
         let entries_off = 40usize;
@@ -984,7 +984,7 @@ impl SearchIndex {
             .map(|x| x.get())
             .unwrap_or(4)
             .min(8);
-        let chunk_size = (n + threads - 1) / threads;
+        let chunk_size = n.div_ceil(threads);
 
         let total_matches = AtomicUsize::new(0);
         let per_thread_hits: Mutex<Vec<(u8, u8, u16, u32)>> =
@@ -1261,9 +1261,9 @@ fn fold_b(b: u8) -> u8 {
 #[inline(always)]
 fn ascii_mask_byte(b: u8) -> u32 {
     let f = fold_b(b);
-    let bit = if f >= b'a' && f <= b'z' {
+    let bit = if f.is_ascii_lowercase() {
         (f - b'a') as u32
-    } else if f >= b'0' && f <= b'9' {
+    } else if f.is_ascii_digit() {
         26 + ((f - b'0') % 5) as u32
     } else {
         31
@@ -1949,7 +1949,7 @@ fn build_whole_pc_index(mft_only: bool) -> Option<SearchIndex> {
 
             let (mmap, base_dead, names, entries, name_masks) =
                 if let Some(mm) = MmapBacking::write_and_map(&entries, &name_masks, &names) {
-                    let words = (mm.entries_len + 63) / 64;
+                    let words = mm.entries_len.div_ceil(64);
                     drop(names);
                     drop(entries);
                     drop(name_masks);

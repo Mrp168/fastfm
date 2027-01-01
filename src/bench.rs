@@ -43,8 +43,10 @@ extern "system" {
 /// Returns (private_working_set_mb, total_working_set_mb, private_commit_mb)
 fn memory_snapshot_mb() -> (f64, f64, f64) {
     const MB: f64 = 1024.0 * 1024.0;
-    let mut ex2 = ProcessMemoryCountersEx2::default();
-    ex2.cb = std::mem::size_of::<ProcessMemoryCountersEx2>() as u32;
+    let mut ex2 = ProcessMemoryCountersEx2 {
+        cb: std::mem::size_of::<ProcessMemoryCountersEx2>() as u32,
+        ..Default::default()
+    };
     let ok = unsafe {
         K32GetProcessMemoryInfo(
             GetCurrentProcess(),
@@ -266,7 +268,7 @@ pub fn run_speed_benchmark() -> i32 {
     let payload_4k = vec![0x5Au8; 4096];
     println!("     Setting up 10,000 small files (4 KB each)...");
     let _ = create_files_parallel(&copy_src, 10_000, &payload_4k);
-    let copy_sum = ops::bench_parallel_copy(&[copy_src.clone()], &copy_dst);
+    let copy_sum = ops::bench_parallel_copy(std::slice::from_ref(&copy_src), &copy_dst);
     let copy_sec = copy_sum.elapsed_ms / 1000.0;
     let line = format!(
         "[B3] Copy 10k Small Files (4KB)  | fastfm: {:7.2} s   ({:.0} ms | {} files | {}T | err {}) (RustyFiles: 1.0 s | Explorer: 17.0 s)",
@@ -284,7 +286,7 @@ pub fn run_speed_benchmark() -> i32 {
     let _ = fs::create_dir_all(&zip_out);
     let prog_zip = ops::bench_progress();
     let comp_sum =
-        archive::compress_to_zip_parallel(&[copy_src.clone()], &zip_path, false, &prog_zip);
+        archive::compress_to_zip_parallel(std::slice::from_ref(&copy_src), &zip_path, false, &prog_zip);
     let prog_ext = ops::bench_progress();
     let ext_sum = archive::extract_archive_parallel(&zip_path, &zip_out, &prog_ext);
     let ext_sec = ext_sum.elapsed_ms / 1000.0;

@@ -20,6 +20,9 @@ pub enum UndoAction {
     CreateDir {
         path: PathBuf,
     },
+    Recycle {
+        paths: Vec<PathBuf>,
+    },
 }
 
 impl UndoAction {
@@ -40,6 +43,17 @@ impl UndoAction {
                     .map(|s| s.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 format!("New folder '{n}'")
+            }
+            UndoAction::Recycle { paths } => {
+                if paths.len() == 1 {
+                    let n = paths[0]
+                        .file_name()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    format!("Delete '{n}'")
+                } else {
+                    format!("Delete ({} items)", paths.len())
+                }
             }
         }
     }
@@ -76,12 +90,15 @@ impl UndoHistory {
             }
             UndoAction::Move { pairs } => {
                 for (src, dst) in pairs.iter().rev() {
-                    rename_safe(dst, src)?;
+                    move_safe(dst, src)?;
                 }
                 Ok(())
             }
             UndoAction::CreateDir { path } => fs::remove_dir(path)
                 .map_err(|e| format!("Cannot undo New Folder (folder not empty or locked): {e}")),
+            UndoAction::Recycle { paths } => {
+                crate::recycle::restore_most_recent_for_paths(paths).map(|_| ())
+            }
         };
         match res {
             Ok(()) => {
@@ -110,13 +127,14 @@ impl UndoHistory {
             }
             UndoAction::Move { pairs } => {
                 for (src, dst) in pairs {
-                    rename_safe(src, dst)?;
+                    move_safe(src, dst)?;
                 }
                 Ok(())
             }
             UndoAction::CreateDir { path } => {
                 fs::create_dir(path).map_err(|e| format!("Cannot redo New Folder: {e}"))
             }
+            UndoAction::Recycle { paths } => crate::ops::recycle_paths_sync(paths),
         };
         match res {
             Ok(()) => {
@@ -146,6 +164,54 @@ fn rename_safe(src: &Path, dst: &Path) -> Result<(), String> {
         return Err(format!("Target already exists: {}", dst.display()));
     }
     fs::rename(src, dst).map_err(|e| format!("Rename failed: {e}"))
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+    fs::create_dir_all(dst).map_err(|e| format!("Create {}: {e}", dst.display()))?;
+    for entry in fs::read_dir(src).map_err(|e| format!("Read {}: {e}", src.display()))? {
+        let entry = entry.map_err(|e| format!("Dir entry: {e}"))?;
+        let sp = entry.path();
+        let dp = dst.join(entry.file_name());
+        if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            copy_dir_recursive(&sp, &dp)?;
+        } else {
+            fs::copy(&sp, &dp).map_err(|e| format!("Copy {}: {e}", sp.display()))?;
+        }
+    }
+    Ok(())
+}
+
+fn move_safe(src: &Path, dst: &Path) -> Result<(), String> {
+    if src == dst {
+        return Ok(());
+    }
+    if !src.exists() {
+        return Err(format!("Source missing: {}", src.display()));
+    }
+    let case_only = src
+        .to_string_lossy()
+        .eq_ignore_ascii_case(&dst.to_string_lossy());
+    if !case_only && dst.exists() {
+        return Err(format!("Target already exists: {}", dst.display()));
+    }
+    if let Some(parent) = dst.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            fs::create_dir_all(parent).map_err(|e| format!("Create parent failed: {e}"))?;
+        }
+    }
+    match fs::rename(src, dst) {
+        Ok(()) => Ok(()),
+        Err(e) if e.raw_os_error() == Some(17) => {
+            if src.is_dir() {
+                copy_dir_recursive(src, dst)?;
+                fs::remove_dir_all(src).map_err(|er| format!("Cleanup after move failed: {er}"))
+            } else {
+                fs::copy(src, dst).map_err(|ec| format!("Cross-volume move copy failed: {ec}"))?;
+                fs::remove_file(src).map_err(|er| format!("Cleanup after move failed: {er}"))
+            }
+        }
+        Err(e) => Err(format!("Move failed: {e}")),
+    }
 }
 
 /// Computes a new filename for a single item using either:

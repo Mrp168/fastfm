@@ -950,6 +950,8 @@ pub fn extract_archive_parallel(
                 errors: 1,
                 first_error: Some(msg),
                 was_move: false,
+        moved_pairs: Vec::new(),
+        recycled_paths: Vec::new(),
                 select_after: None,
             };
         }
@@ -1483,6 +1485,8 @@ fn extract_zip_turbo(
         errors: err_count.load(Ordering::Acquire),
         first_error: first_err.into_inner().unwrap(),
         was_move: false,
+        moved_pairs: Vec::new(),
+        recycled_paths: Vec::new(),
         select_after: Some(stem),
     }
 }
@@ -1658,6 +1662,8 @@ fn extract_with_rarchive(
                 errors: 1,
                 first_error: Some(format_archive_error(&raw, had_pwd)),
                 was_move: false,
+        moved_pairs: Vec::new(),
+        recycled_paths: Vec::new(),
                 select_after: None,
             };
         }
@@ -1678,6 +1684,8 @@ fn extract_with_rarchive(
             errors: 1,
             first_error: Some(format_archive_error(&raw, had_pwd)),
             was_move: false,
+        moved_pairs: Vec::new(),
+        recycled_paths: Vec::new(),
             select_after: None,
         };
     }
@@ -1761,6 +1769,8 @@ fn extract_with_rarchive(
         errors: err_count.load(Ordering::Acquire),
         first_error,
         was_move: false,
+        moved_pairs: Vec::new(),
+        recycled_paths: Vec::new(),
         select_after: Some(stem),
     }
 }
@@ -1969,6 +1979,7 @@ impl<W: Write> Write for CountingWriter<'_, W> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_local_header<W: Write>(
     w: &mut W,
     name_bytes: &[u8],
@@ -2254,6 +2265,8 @@ pub fn compress_to_zip_parallel(
                 errors: 1,
                 first_error: Some(format!("Cannot create {}: {err}", dest_zip.display())),
                 was_move: false,
+        moved_pairs: Vec::new(),
+        recycled_paths: Vec::new(),
                 select_after: None,
             };
         }
@@ -2637,6 +2650,8 @@ pub fn compress_to_zip_parallel(
         errors: err_count.load(Ordering::Acquire),
         first_error,
         was_move: false,
+        moved_pairs: Vec::new(),
+        recycled_paths: Vec::new(),
         select_after: if !cancelled && !write_failed.load(Ordering::Acquire) {
             zip_file_name
         } else {

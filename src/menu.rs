@@ -41,6 +41,7 @@ const CMD_OPEN_TERMINAL: u32 = 125;
 const CMD_PIN_TOGGLE: u32 = 126;
 const CMD_SIDEBAR_MOVE_UP: u32 = 127;
 const CMD_SIDEBAR_MOVE_DOWN: u32 = 128;
+const CMD_OPEN_EXPLORER: u32 = 129;
 const CMD_THEME_BASE: u32 = 200;
 const CMD_TAB_DUPLICATE: u32 = 300;
 const CMD_TAB_REOPEN: u32 = 301;
@@ -76,6 +77,7 @@ pub struct MenuContext<'a> {
     pub has_clipboard_files: bool,
     pub show_sidebar: bool,
     pub can_open_terminal: bool,
+    pub can_open_explorer: bool,
     pub can_pin: bool,
     pub target_is_pinned: bool,
     pub active_theme: &'a str,
@@ -86,6 +88,7 @@ pub enum FastMenuAction {
     Open,
     OpenInNewTab,
     OpenTerminal,
+    OpenInExplorer,
     TogglePinQuickAccess,
     OpenFileLocation,
     Properties,
@@ -197,6 +200,9 @@ pub fn show_fast_menu(
                 if ctx.can_open_terminal {
                     add_item(hmenu, CMD_OPEN_TERMINAL, "Open in Terminal", true);
                 }
+                if ctx.can_open_explorer {
+                    add_item(hmenu, CMD_OPEN_EXPLORER, "Open in Windows Explorer", true);
+                }
                 if ctx.can_pin {
                     let pin_label = if ctx.target_is_pinned {
                         "Unpin from Quick Access"
@@ -231,6 +237,9 @@ pub fn show_fast_menu(
             add_item(hmenu, CMD_NEW_FOLDER, "New Folder\tCtrl+Shift+N", true);
             if ctx.can_open_terminal {
                 add_item(hmenu, CMD_OPEN_TERMINAL, "Open in Terminal\tAlt+T", true);
+            }
+            if ctx.can_open_explorer {
+                add_item(hmenu, CMD_OPEN_EXPLORER, "Open in Windows Explorer", true);
             }
             if ctx.can_pin {
                 let pin_label = if ctx.target_is_pinned {
@@ -284,6 +293,7 @@ pub fn show_fast_menu(
             CMD_OPEN => FastMenuAction::Open,
             CMD_OPEN_NEW_TAB => FastMenuAction::OpenInNewTab,
             CMD_OPEN_TERMINAL => FastMenuAction::OpenTerminal,
+            CMD_OPEN_EXPLORER => FastMenuAction::OpenInExplorer,
             CMD_PIN_TOGGLE => FastMenuAction::TogglePinQuickAccess,
             CMD_OPEN_FILE_LOCATION => FastMenuAction::OpenFileLocation,
             CMD_PROPERTIES => FastMenuAction::Properties,
@@ -567,6 +577,64 @@ pub fn open_in_terminal(dir: &std::path::Path) -> Result<(), String> {
         .map_err(|e| format!("Failed to open terminal ({}): {e}", launch.exe.display()))
 }
 
+fn escape_menu_amp(label: &str) -> String {
+    if label.contains('&') {
+        label.replace('&', "&&")
+    } else {
+        label.to_string()
+    }
+}
+
+pub fn show_breadcrumb_menu(
+    hwnd: HWND,
+    screen_x: i32,
+    screen_y: i32,
+    entries: &[(String, std::path::PathBuf)],
+    active_child: Option<&str>,
+) -> Option<std::path::PathBuf> {
+    const MF_STRING_LOCAL: u32 = 0x0000;
+    const MF_GRAYED_LOCAL: u32 = 0x0001;
+    const MF_CHECKED_LOCAL: u32 = 0x0008;
+
+    unsafe {
+        let hmenu = CreatePopupMenu();
+        if hmenu.is_null() {
+            return None;
+        }
+        if entries.is_empty() {
+            let empty_w: Vec<u16> = "(No subfolders)\0".encode_utf16().collect();
+            AppendMenuW(hmenu, MF_STRING_LOCAL | MF_GRAYED_LOCAL, 0, empty_w.as_ptr());
+        } else {
+            let active_low = active_child.map(|s| s.to_ascii_lowercase());
+            for (i, (name, _)) in entries.iter().enumerate() {
+                let mut flags = MF_STRING_LOCAL;
+                if let Some(ref act) = active_low {
+                    if name.to_ascii_lowercase() == *act {
+                        flags |= MF_CHECKED_LOCAL;
+                    }
+                }
+                let escaped = escape_menu_amp(name);
+                let w: Vec<u16> = escaped.encode_utf16().chain(std::iter::once(0)).collect();
+                AppendMenuW(hmenu, flags, i + 1, w.as_ptr());
+            }
+        }
+        let cmd = TrackPopupMenuEx(
+            hmenu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTALIGN,
+            screen_x,
+            screen_y,
+            hwnd.0,
+            std::ptr::null(),
+        );
+        DestroyMenu(hmenu);
+        if cmd >= 1 && (cmd as usize) <= entries.len() {
+            Some(entries[(cmd as usize) - 1].1.clone())
+        } else {
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod terminal_tests {
     use super::*;
@@ -598,6 +666,12 @@ mod terminal_tests {
             vec!["-NoExit", "-Command", "Set-Location -LiteralPath 'D:\\O''Reilly\\Books'"]
         );
         assert!(ps.needs_new_console);
+    }
+
+    #[test]
+    fn test_escape_menu_amp() {
+        assert_eq!(escape_menu_amp("R&D"), "R&&D");
+        assert_eq!(escape_menu_amp("src"), "src");
     }
 }
 

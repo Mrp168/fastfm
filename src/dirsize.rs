@@ -266,6 +266,7 @@ struct Shared {
     cache: std::sync::RwLock<HashMap<String, (u64, bool)>>,
     cache_non_empty: AtomicBool,
     mft: Mutex<MftStore>,
+    workers_started: AtomicBool,
 }
 
 pub struct DirSizeWorker {
@@ -283,22 +284,11 @@ impl DirSizeWorker {
             top_len: AtomicUsize::new(0),
             results: Mutex::new(Vec::with_capacity(64)),
             notify_pending: AtomicBool::new(false),
-            cache: std::sync::RwLock::new(HashMap::with_capacity(1024)),
+            cache: std::sync::RwLock::new(HashMap::with_capacity(256)),
             cache_non_empty: AtomicBool::new(false),
             mft: Mutex::new(MftStore::default()),
+            workers_started: AtomicBool::new(false),
         });
-
-        let threads = thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4)
-            .clamp(4, 16);
-
-        for _ in 0..threads {
-            let s = Arc::clone(&shared);
-            thread::spawn(move || {
-                worker_loop(s);
-            });
-        }
 
         Self {
             shared,
@@ -522,6 +512,7 @@ impl DirSizeWorker {
             }
 
             if !fallback_tasks.is_empty() {
+                ensure_workers(&self.shared);
                 {
                     let mut q = self.shared.queue.lock().unwrap();
                     q.top.retain(|t| !t.acc.cancel.load(Ordering::Relaxed));
@@ -553,10 +544,12 @@ impl DirSizeWorker {
             }
         }
         if let Some(pri) = priority_path.and_then(drive_letter_of) {
-            if let Some(pos) = drives.iter().position(|&d| d == pri) {
-                let d = drives.remove(pos);
-                drives.insert(0, d);
+            if drives.contains(&pri) {
+                drives.clear();
+                drives.push(pri);
             }
+        } else if drives.len() > 1 {
+            drives.truncate(1);
         }
         if drives.is_empty() {
             return;
@@ -564,15 +557,16 @@ impl DirSizeWorker {
         let shared = Arc::clone(&self.shared);
         let _ = thread::Builder::new()
             .name("fastfm-mft-prewarm".into())
+            .stack_size(256 * 1024)
             .spawn(move || {
                 for drive in drives {
                     let should_build = {
                         let mut mft = shared.mft.lock().unwrap();
-                        if mft.vols.contains_key(&drive) {
-                            false
-                        } else {
-                            mft.vols.insert(drive, MftVolState::Building);
+                        if let std::collections::hash_map::Entry::Vacant(e) = mft.vols.entry(drive) {
+                            e.insert(MftVolState::Building);
                             true
+                        } else {
+                            false
                         }
                     };
                     if should_build {
@@ -658,6 +652,7 @@ fn finish_mft_build(shared: &Arc<Shared>, drive: char) {
     }
 
     if !fallback.is_empty() {
+        ensure_workers(shared);
         {
             let mut q = shared.queue.lock().unwrap();
             for task in fallback {
@@ -669,9 +664,29 @@ fn finish_mft_build(shared: &Arc<Shared>, drive: char) {
     }
 }
 
+fn ensure_workers(shared: &Arc<Shared>) {
+    if shared.workers_started.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let threads = thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(4, 12);
+    for _ in 0..threads {
+        let s = Arc::clone(shared);
+        let _ = thread::Builder::new()
+            .name("fastfm-dirsize".into())
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                worker_loop(s);
+            });
+    }
+}
+
 fn spawn_mft_builder(shared: Arc<Shared>, drive: char) {
     let _ = thread::Builder::new()
         .name(format!("fastfm-mft-{drive}"))
+        .stack_size(256 * 1024)
         .spawn(move || {
             finish_mft_build(&shared, drive);
         });
@@ -938,7 +953,7 @@ fn worker_loop(shared: Arc<Shared>) {
                     if let Some(idx) = donor_idx {
                         let min_keep = usize::from(idx + 1 == flen);
                         let avail = frames[idx].children.len() - min_keep;
-                        let take = ((avail + 1) / 2).min(64);
+                        let take = avail.div_ceil(2).min(64);
                         if take > 0 {
                             let child_depth = frames[idx].depth.saturating_add(1);
                             let split_at = frames[idx].children.len() - take;
@@ -1291,8 +1306,7 @@ fn build_volume_mft_tree(letter: char) -> Option<VolumeDirTree> {
     if sector_size < 512
         || !sector_size.is_power_of_two()
         || cluster_size < sector_size as u64
-        || rec_size < 512
-        || rec_size > 65536
+        || !(512..=65536).contains(&rec_size)
         || !rec_size.is_power_of_two()
         || vdata.mft_valid_data_length <= 0
         || vdata.mft_start_lcn <= 0
@@ -1364,7 +1378,7 @@ fn build_volume_mft_tree(letter: char) -> Option<VolumeDirTree> {
                     let rem_run = run_bytes - run_pos;
                     let rem_mft = ((total_records - cur_frn) as u64) * rec_size as u64;
                     let want = rem_run.min(rem_mft).min(chunk_cap as u64) as usize;
-                    let read_len = ((want + sector_size - 1) / sector_size) * sector_size;
+                    let read_len = want.div_ceil(sector_size) * sector_size;
                     let read_len = read_len.min(rem_run as usize).min(chunk_cap);
                     if read_len < rec_size {
                         break;
@@ -1625,8 +1639,8 @@ fn build_volume_mft_tree(letter: char) -> Option<VolumeDirTree> {
 
     // Bottom-up topological rollup (Kahn's algorithm)
     let mut queue: VecDeque<u32> = VecDeque::with_capacity(dir_count / 2 + 16);
-    for d in 0..dir_count {
-        if in_degree[d] == 0 {
+    for (d, &deg) in in_degree.iter().take(dir_count).enumerate() {
+        if deg == 0 {
             queue.push_back(d as u32);
         }
     }
@@ -1736,7 +1750,7 @@ fn scan_dir_nt(
         return false;
     }
 
-    let buf_bytes = buf.len() * std::mem::size_of::<u64>();
+    let buf_bytes = std::mem::size_of_val(buf);
     let base_ptr = buf.as_mut_ptr() as *const u8;
     let mut iosb = IoStatusBlock {
         status: 0,

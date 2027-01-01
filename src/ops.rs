@@ -385,11 +385,10 @@ pub fn clipboard_set_dir_items(
             CloseClipboard();
             return Err("SetClipboardData(CF_HDROP) failed".into());
         }
-        if !h_eff.is_null() && fmt_eff != 0 {
-            if SetClipboardData(fmt_eff, h_eff).is_null() {
+        if !h_eff.is_null() && fmt_eff != 0
+            && SetClipboardData(fmt_eff, h_eff).is_null() {
                 GlobalFree(h_eff);
             }
-        }
         CloseClipboard();
     }
     Ok(())
@@ -613,6 +612,8 @@ pub struct OpSummary {
     pub first_error: Option<String>,
     pub was_move: bool,
     pub select_after: Option<String>,
+    pub moved_pairs: Vec<(PathBuf, PathBuf)>,
+    pub recycled_paths: Vec<PathBuf>,
 }
 
 enum OpRequest {
@@ -855,20 +856,22 @@ impl FileOpsWorker {
                             p_worker.reset(if raw.is_move { 2 } else { 1 });
                             let sources = parse_raw_drop(&raw);
                             if raw.is_move {
-                                run_parallel_move(
+                                run_parallel_move_with_owner(
                                     &mut scanner,
                                     &mut dir_buf,
                                     &sources,
                                     &dest_dir,
                                     &p_worker,
+                                    Some(hwnd_raw as *mut c_void),
                                 )
                             } else {
-                                run_parallel_copy(
+                                run_parallel_copy_with_owner(
                                     &mut scanner,
                                     &mut dir_buf,
                                     &sources,
                                     &dest_dir,
                                     &p_worker,
+                                    Some(hwnd_raw as *mut c_void),
                                 )
                             }
                         }
@@ -886,11 +889,25 @@ impl FileOpsWorker {
                         }
                         OpRequest::CopyPaths { sources, dest_dir } => {
                             p_worker.reset(1);
-                            run_parallel_copy(&mut scanner, &mut dir_buf, &sources, &dest_dir, &p_worker)
+                            run_parallel_copy_with_owner(
+                                &mut scanner,
+                                &mut dir_buf,
+                                &sources,
+                                &dest_dir,
+                                &p_worker,
+                                Some(hwnd_raw as *mut c_void),
+                            )
                         }
                         OpRequest::MovePaths { sources, dest_dir } => {
                             p_worker.reset(2);
-                            run_parallel_move(&mut scanner, &mut dir_buf, &sources, &dest_dir, &p_worker)
+                            run_parallel_move_with_owner(
+                                &mut scanner,
+                                &mut dir_buf,
+                                &sources,
+                                &dest_dir,
+                                &p_worker,
+                                Some(hwnd_raw as *mut c_void),
+                            )
                         }
                         OpRequest::PermDelete { targets } => {
                             p_worker.reset(4);
@@ -1087,18 +1104,71 @@ fn run_parallel_copy(
     dest_dir: &Path,
     progress: &Arc<OpProgress>,
 ) -> OpSummary {
+    run_parallel_copy_with_owner(scanner, dir_buf, sources, dest_dir, progress, None)
+}
+
+fn run_parallel_copy_with_owner(
+    scanner: &mut Scanner,
+    dir_buf: &mut DirListing,
+    sources: &[PathBuf],
+    dest_dir: &Path,
+    progress: &Arc<OpProgress>,
+    owner_hwnd: Option<*mut c_void>,
+) -> OpSummary {
+    let planned = if let Some(hwnd) = owner_hwnd {
+        match crate::conflict::plan_conflicts_with(sources, dest_dir, false, |s, d, idx, tot| {
+            crate::conflict::prompt_conflict(hwnd, s, d, false, idx, tot)
+        }) {
+            Some(p) => p,
+            None => {
+                return OpSummary {
+                    label: "Copy",
+                    files: 0,
+                    bytes: 0,
+                    elapsed_ms: 0.0,
+                    threads: 1,
+                    cancelled: true,
+                    errors: 0,
+                    first_error: None,
+                    was_move: false,
+                    select_after: None,
+                    moved_pairs: Vec::new(),
+                    recycled_paths: Vec::new(),
+                };
+            }
+        }
+    } else {
+        sources
+            .iter()
+            .map(|s| crate::conflict::PlannedTransfer {
+                src: s.clone(),
+                replace: false,
+            })
+            .collect()
+    };
+    run_parallel_copy_planned(scanner, dir_buf, &planned, dest_dir, progress)
+}
+
+fn run_parallel_copy_planned(
+    scanner: &mut Scanner,
+    dir_buf: &mut DirListing,
+    planned: &[crate::conflict::PlannedTransfer],
+    dest_dir: &Path,
+    progress: &Arc<OpProgress>,
+) -> OpSummary {
     let t0 = Instant::now();
     progress
         .files_total
-        .store(sources.len() as u64, Ordering::Release);
+        .store(planned.len() as u64, Ordering::Release);
 
-    let threads = worker_thread_count(sources.len());
+    let threads = worker_thread_count(planned.len());
     let err_count = AtomicUsize::new(0);
     let first_err = Mutex::new(None::<String>);
     let select_after = Mutex::new(None::<String>);
-    let dirs_found = Mutex::new(Vec::<(usize, PathBuf)>::new());
+    let dirs_found = Mutex::new(Vec::<(usize, PathBuf, bool)>::new());
+    let copied_pairs = Mutex::new(Vec::<(PathBuf, PathBuf)>::new());
 
-    if !sources.is_empty() && !progress.cancel.load(Ordering::Acquire) {
+    if !planned.is_empty() && !progress.cancel.load(Ordering::Acquire) {
         let next_idx = AtomicUsize::new(0);
         let next_ref = &next_idx;
         let prog_ref = progress.as_ref();
@@ -1106,6 +1176,7 @@ fn run_parallel_copy(
         let first_err_ref = &first_err;
         let sel_ref = &select_after;
         let dirs_ref = &dirs_found;
+        let pairs_ref = &copied_pairs;
 
         std::thread::scope(|s| {
             for _ in 0..threads {
@@ -1116,19 +1187,26 @@ fn run_parallel_copy(
                             break;
                         }
                         let idx = next_ref.fetch_add(1, Ordering::Relaxed);
-                        if idx >= sources.len() {
+                        if idx >= planned.len() {
                             break;
                         }
-                        let src = &sources[idx];
-                        match try_copy_top_level_file(src, dest_dir, &mut buf, prog_ref) {
+                        let item = &planned[idx];
+                        let src = &item.src;
+                        match try_copy_top_level_file(src, dest_dir, item.replace, &mut buf, prog_ref) {
                             Ok(Some(created_name)) => {
+                                if !item.replace {
+                                    pairs_ref
+                                        .lock()
+                                        .unwrap()
+                                        .push((src.clone(), dest_dir.join(&created_name)));
+                                }
                                 if idx == 0 {
                                     *sel_ref.lock().unwrap() = Some(created_name);
                                 }
                                 prog_ref.files_done.fetch_add(1, Ordering::Relaxed);
                             }
                             Ok(None) => {
-                                dirs_ref.lock().unwrap().push((idx, src.clone()));
+                                dirs_ref.lock().unwrap().push((idx, src.clone(), item.replace));
                             }
                             Err(e) => {
                                 err_ref.fetch_add(1, Ordering::Relaxed);
@@ -1149,7 +1227,7 @@ fn run_parallel_copy(
     let mut max_threads = threads;
 
     if !dirs_to_walk.is_empty() && !progress.cancel.load(Ordering::Acquire) {
-        dirs_to_walk.sort_by_key(|(idx, _)| *idx);
+        dirs_to_walk.sort_by_key(|(idx, _, _)| *idx);
         let mut dirs_to_create: Vec<PathBuf> = Vec::new();
         let mut dir_prefixes: Vec<(Vec<u16>, Vec<u16>)> = Vec::new();
         let mut name_arena: Vec<u16> = Vec::new();
@@ -1160,11 +1238,25 @@ fn run_parallel_copy(
             .files_total
             .fetch_sub(dirs_to_walk.len() as u64, Ordering::Relaxed);
 
-        for (orig_idx, src_dir) in dirs_to_walk {
+        for (orig_idx, src_dir, replace_existing) in dirs_to_walk {
             if progress.cancel.load(Ordering::Acquire) {
                 break;
             }
-            let dst_root = unique_dest_dir_path(dest_dir, &src_dir);
+            let dst_root = if replace_existing {
+                let fname = src_dir
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "folder".to_string());
+                dest_dir.join(fname)
+            } else {
+                unique_dest_dir_path(dest_dir, &src_dir)
+            };
+            if !replace_existing {
+                copied_pairs
+                    .lock()
+                    .unwrap()
+                    .push((src_dir.clone(), dst_root.clone()));
+            }
             if is_subpath(&src_dir, &dst_root) {
                 err_count.fetch_add(1, Ordering::Relaxed);
                 let mut g = first_err.lock().unwrap();
@@ -1396,32 +1488,77 @@ fn run_parallel_copy(
         first_error: first_err.into_inner().unwrap(),
         was_move: false,
         select_after: select_after.into_inner().unwrap(),
+        moved_pairs: copied_pairs.into_inner().unwrap(),
+        recycled_paths: Vec::new(),
     }
 }
 
-fn run_parallel_move(
+fn run_parallel_move_with_owner(
     scanner: &mut Scanner,
     dir_buf: &mut DirListing,
     sources: &[PathBuf],
+    dest_dir: &Path,
+    progress: &Arc<OpProgress>,
+    owner_hwnd: Option<*mut c_void>,
+) -> OpSummary {
+    let planned = if let Some(hwnd) = owner_hwnd {
+        match crate::conflict::plan_conflicts_with(sources, dest_dir, true, |s, d, idx, tot| {
+            crate::conflict::prompt_conflict(hwnd, s, d, true, idx, tot)
+        }) {
+            Some(p) => p,
+            None => {
+                return OpSummary {
+                    label: "Move",
+                    files: 0,
+                    bytes: 0,
+                    elapsed_ms: 0.0,
+                    threads: 1,
+                    cancelled: true,
+                    errors: 0,
+                    first_error: None,
+                    was_move: true,
+                    select_after: None,
+                    moved_pairs: Vec::new(),
+                    recycled_paths: Vec::new(),
+                };
+            }
+        }
+    } else {
+        sources
+            .iter()
+            .map(|s| crate::conflict::PlannedTransfer {
+                src: s.clone(),
+                replace: false,
+            })
+            .collect()
+    };
+    run_parallel_move_planned(scanner, dir_buf, &planned, dest_dir, progress)
+}
+
+fn run_parallel_move_planned(
+    scanner: &mut Scanner,
+    dir_buf: &mut DirListing,
+    planned: &[crate::conflict::PlannedTransfer],
     dest_dir: &Path,
     progress: &Arc<OpProgress>,
 ) -> OpSummary {
     let t0 = Instant::now();
     progress
         .files_total
-        .store(sources.len() as u64, Ordering::Release);
+        .store(planned.len() as u64, Ordering::Release);
 
     let dest_norm = dest_dir
         .to_string_lossy()
         .trim_end_matches('\\')
         .to_ascii_lowercase();
-    let threads = worker_thread_count(sources.len());
+    let threads = worker_thread_count(planned.len());
     let err_count = AtomicUsize::new(0);
     let first_err = Mutex::new(None::<String>);
     let select_after = Mutex::new(None::<String>);
-    let cross_vol = Mutex::new(Vec::<PathBuf>::new());
+    let cross_vol = Mutex::new(Vec::<crate::conflict::PlannedTransfer>::new());
+    let moved_pairs = Mutex::new(Vec::<(PathBuf, PathBuf)>::new());
 
-    if !sources.is_empty() && !progress.cancel.load(Ordering::Acquire) {
+    if !planned.is_empty() && !progress.cancel.load(Ordering::Acquire) {
         let next_idx = AtomicUsize::new(0);
         let next_ref = &next_idx;
         let prog_ref = progress.as_ref();
@@ -1429,6 +1566,7 @@ fn run_parallel_move(
         let first_err_ref = &first_err;
         let sel_ref = &select_after;
         let cv_ref = &cross_vol;
+        let pairs_ref = &moved_pairs;
         let dest_norm_ref = dest_norm.as_str();
 
         std::thread::scope(|s| {
@@ -1438,10 +1576,11 @@ fn run_parallel_move(
                         break;
                     }
                     let idx = next_ref.fetch_add(1, Ordering::Relaxed);
-                    if idx >= sources.len() {
+                    if idx >= planned.len() {
                         break;
                     }
-                    let src = &sources[idx];
+                    let item = &planned[idx];
+                    let src = &item.src;
 
                     if let Some(p) = src.parent() {
                         if p.to_string_lossy()
@@ -1467,15 +1606,27 @@ fn run_parallel_move(
                         continue;
                     }
 
-                    match move_unique_same_volume(src, dest_dir, &file_name) {
+                    let attempt = if item.replace {
+                        move_replace_same_volume(src, dest_dir, &file_name)
+                    } else {
+                        move_unique_same_volume(src, dest_dir, &file_name)
+                    };
+
+                    match attempt {
                         MoveAttempt::Moved(final_name) => {
+                            if !item.replace {
+                                pairs_ref
+                                    .lock()
+                                    .unwrap()
+                                    .push((src.clone(), dest_dir.join(&final_name)));
+                            }
                             if idx == 0 {
                                 *sel_ref.lock().unwrap() = Some(final_name);
                             }
                             prog_ref.files_done.fetch_add(1, Ordering::Relaxed);
                         }
                         MoveAttempt::CrossVolume => {
-                            cv_ref.lock().unwrap().push(src.clone());
+                            cv_ref.lock().unwrap().push(item.clone());
                         }
                         MoveAttempt::Error(e) => {
                             err_ref.fetch_add(1, Ordering::Relaxed);
@@ -1490,11 +1641,13 @@ fn run_parallel_move(
         });
     }
 
-    let cv_sources = cross_vol.into_inner().unwrap();
-    if !cv_sources.is_empty() && !progress.cancel.load(Ordering::Acquire) {
-        let copy_res = run_parallel_copy(scanner, dir_buf, &cv_sources, dest_dir, progress);
+    let cv_items = cross_vol.into_inner().unwrap();
+    if !cv_items.is_empty() && !progress.cancel.load(Ordering::Acquire) {
+        let copy_res = run_parallel_copy_planned(scanner, dir_buf, &cv_items, dest_dir, progress);
         if copy_res.errors == 0 && !copy_res.cancelled {
+            let cv_sources: Vec<PathBuf> = cv_items.iter().map(|i| i.src.clone()).collect();
             let _ = run_perm_delete(scanner, dir_buf, &cv_sources, progress);
+            moved_pairs.lock().unwrap().extend(copy_res.moved_pairs);
         } else {
             err_count.fetch_add(copy_res.errors, Ordering::Relaxed);
             if let Some(e) = copy_res.first_error {
@@ -1517,6 +1670,48 @@ fn run_parallel_move(
         first_error: first_err.into_inner().unwrap(),
         was_move: true,
         select_after: select_after.into_inner().unwrap(),
+        moved_pairs: moved_pairs.into_inner().unwrap(),
+        recycled_paths: Vec::new(),
+    }
+}
+
+fn clear_readonly_attr(path: &Path) {
+    #[link(name = "kernel32")]
+    #[allow(non_snake_case)]
+    extern "system" {
+        fn SetFileAttributesW(lpFileName: *const u16, dwFileAttributes: u32) -> i32;
+    }
+    if let Some(attrs) = path_attrs(path) {
+        if (attrs & FILE_ATTRIBUTE_READONLY) != 0 {
+            let w = path_to_wide_null(path);
+            unsafe {
+                let _ = SetFileAttributesW(w.as_ptr(), attrs & !FILE_ATTRIBUTE_READONLY);
+            }
+        }
+    }
+}
+
+fn move_replace_same_volume(src: &Path, dest_dir: &Path, file_name: &str) -> MoveAttempt {
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    let dst = dest_dir.join(file_name);
+    let dst_is_dir = path_attrs(&dst)
+        .map(|a| (a & FILE_ATTRIBUTE_DIRECTORY) != 0)
+        .unwrap_or(false);
+    if dst_is_dir {
+        // Merge/replace directories via copy+delete fallback
+        return MoveAttempt::CrossVolume;
+    }
+    clear_readonly_attr(&dst);
+    let w_src = path_to_wide_null(src);
+    let w_dst = path_to_wide_null(&dst);
+    let ok = unsafe { MoveFileExW(w_src.as_ptr(), w_dst.as_ptr(), MOVEFILE_REPLACE_EXISTING) };
+    if ok != 0 {
+        MoveAttempt::Moved(file_name.to_string())
+    } else {
+        match unsafe { GetLastError() } {
+            ERROR_NOT_SAME_DEVICE => MoveAttempt::CrossVolume,
+            e => MoveAttempt::Error(format!("Replace move {file_name} failed (Win32 {e})")),
+        }
     }
 }
 
@@ -1579,6 +1774,7 @@ fn move_unique_same_volume(src: &Path, dest_dir: &Path, file_name: &str) -> Move
 fn try_copy_top_level_file(
     src: &Path,
     dest_dir: &Path,
+    replace_existing: bool,
     buf: &mut [u8],
     progress: &OpProgress,
 ) -> Result<Option<String>, String> {
@@ -1610,11 +1806,32 @@ fn try_copy_top_level_file(
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "file".to_string());
 
-        let (h_dst, final_name) = match create_unique_new_file(dest_dir, &file_name) {
-            Ok(pair) => pair,
-            Err(e) => {
+        let (h_dst, final_name) = if replace_existing {
+            let dst_path = dest_dir.join(&file_name);
+            clear_readonly_attr(&dst_path);
+            let w_dst = path_to_wide_null(&dst_path);
+            let h = CreateFileW(
+                w_dst.as_ptr(),
+                GENERIC_WRITE,
+                0,
+                std::ptr::null(),
+                CREATE_ALWAYS,
+                FILE_ATTRIBUTE_NORMAL,
+                std::ptr::null_mut(),
+            );
+            if h == INVALID_HANDLE_VALUE {
+                let err = GetLastError();
                 CloseHandle(h_src);
-                return Err(e);
+                return Err(format!("Overwrite {file_name} failed (Win32 {err})"));
+            }
+            (h, file_name)
+        } else {
+            match create_unique_new_file(dest_dir, &file_name) {
+                Ok(pair) => pair,
+                Err(e) => {
+                    CloseHandle(h_src);
+                    return Err(e);
+                }
             }
         };
 
@@ -1808,6 +2025,7 @@ fn copy_file_ex_wide(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn copy_file_relative_nt(
     src_dir: *mut c_void,
     dst_dir: *mut c_void,
@@ -1909,7 +2127,12 @@ fn copy_file_relative_nt(
         }
 
         let mut h_dst: *mut c_void = std::ptr::null_mut();
-        let alloc = expected_size.min(i64::MAX as u64) as i64;
+        // Skip pre-allocation hint for small files (<= 64 KB) to avoid extra MFT extent work
+        let alloc = if expected_size > 65536 {
+            expected_size.min(i64::MAX as u64) as i64
+        } else {
+            0
+        };
         let alloc_ptr = if alloc > 0 { &alloc as *const i64 } else { std::ptr::null() };
         let st_dst = NtCreateFile(
             &mut h_dst,
@@ -2060,6 +2283,18 @@ fn run_recycle(targets: &[PathBuf], progress: &Arc<OpProgress>) -> OpSummary {
         },
         was_move: false,
         select_after: None,
+        moved_pairs: Vec::new(),
+        recycled_paths: if ok { targets.to_vec() } else { Vec::new() },
+    }
+}
+
+pub fn recycle_paths_sync(targets: &[PathBuf]) -> Result<(), String> {
+    let progress = Arc::new(OpProgress::new());
+    let sum = run_recycle(targets, &progress);
+    if sum.errors == 0 && !sum.cancelled {
+        Ok(())
+    } else {
+        Err(sum.first_error.unwrap_or_else(|| "Recycle failed".to_string()))
     }
 }
 
@@ -2193,6 +2428,78 @@ fn run_perm_delete(
         first_error: first_err.into_inner().unwrap(),
         was_move: false,
         select_after: None,
+        moved_pairs: Vec::new(),
+        recycled_paths: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod phase2_ops_tests {
+    use super::*;
+    use crate::conflict::PlannedTransfer;
+
+    #[test]
+    fn test_copy_and_move_replace_and_undo_pairs() {
+        let base = std::env::temp_dir().join(format!("fastfm_p2_ops_{}", std::process::id()));
+        let src_dir = base.join("src");
+        let dst_dir = base.join("dst");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::create_dir_all(&dst_dir).unwrap();
+
+        let f_rep = src_dir.join("rep.txt");
+        let f_keep = src_dir.join("keep.txt");
+        std::fs::write(&f_rep, b"NEW_CONTENT").unwrap();
+        std::fs::write(&f_keep, b"KEEP_SRC").unwrap();
+        std::fs::write(dst_dir.join("rep.txt"), b"OLD").unwrap();
+        std::fs::write(dst_dir.join("keep.txt"), b"KEEP_OLD").unwrap();
+
+        let mut scanner = Scanner::new().unwrap();
+        let mut dir_buf = DirListing::with_capacity(64);
+        let prog = Arc::new(OpProgress::new());
+
+        // Copy with Replace on rep.txt and KeepBoth on keep.txt
+        let sum = run_parallel_copy_planned(
+            &mut scanner,
+            &mut dir_buf,
+            &[
+                PlannedTransfer { src: f_rep.clone(), replace: true },
+                PlannedTransfer { src: f_keep.clone(), replace: false },
+            ],
+            &dst_dir,
+            &prog,
+        );
+        assert_eq!(sum.errors, 0);
+        assert_eq!(std::fs::read(dst_dir.join("rep.txt")).unwrap(), b"NEW_CONTENT");
+        assert_eq!(std::fs::read(dst_dir.join("keep.txt")).unwrap(), b"KEEP_OLD");
+        assert_eq!(std::fs::read(dst_dir.join("keep - Copy.txt")).unwrap(), b"KEEP_SRC");
+
+        // Move non-conflicting item records moved_pairs and Ctrl+Z moves it back
+        let f_mov = src_dir.join("mov.txt");
+        std::fs::write(&f_mov, b"MOVE_ME").unwrap();
+        let prog2 = Arc::new(OpProgress::new());
+        let msum = run_parallel_move_planned(
+            &mut scanner,
+            &mut dir_buf,
+            &[PlannedTransfer { src: f_mov.clone(), replace: false }],
+            &dst_dir,
+            &prog2,
+        );
+        assert_eq!(msum.errors, 0);
+        assert_eq!(msum.moved_pairs.len(), 1);
+        assert!(!f_mov.exists());
+        assert!(dst_dir.join("mov.txt").exists());
+
+        let mut hist = crate::history::UndoHistory::default();
+        hist.push(crate::history::UndoAction::Move { pairs: msum.moved_pairs });
+        assert!(hist.undo().unwrap().is_some());
+        assert!(f_mov.exists());
+        assert!(!dst_dir.join("mov.txt").exists());
+        assert!(hist.redo().unwrap().is_some());
+        assert!(!f_mov.exists());
+        assert!(dst_dir.join("mov.txt").exists());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
 

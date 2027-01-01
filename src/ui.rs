@@ -165,6 +165,7 @@ unsafe fn fill_round_rect(
     SelectObject(dc, old_brush);
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn draw_round_box(
     dc: *mut c_void,
     x1: i32,
@@ -508,6 +509,17 @@ extern "system" {
     ) -> *mut c_void;
     fn SetBkMode(hdc: *mut c_void, mode: i32) -> i32;
     fn SetTextColor(hdc: *mut c_void, color: u32) -> u32;
+    fn SetTextAlign(hdc: *mut c_void, align: u32) -> u32;
+    fn ExtTextOutW(
+        hdc: *mut c_void,
+        x: i32,
+        y: i32,
+        options: u32,
+        lprect: *const GdiRect,
+        lpstring: *const u16,
+        c: u32,
+        lpdx: *const i32,
+    ) -> i32;
     fn BitBlt(
         hdc: *mut c_void,
         x: i32,
@@ -955,7 +967,7 @@ struct Selection {
 
 impl Selection {
     fn reset(&mut self, entry_count: usize) {
-        let words = (entry_count + 63) / 64;
+        let words = entry_count.div_ceil(64);
         self.bits.clear();
         self.bits.resize(words, 0);
         self.count = 0;
@@ -1025,8 +1037,8 @@ impl Selection {
         } else {
             (target, anchor)
         };
-        for r in lo..=hi {
-            self.set(view[r], true);
+        for &idx in &view[lo..=hi] {
+            self.set(idx, true);
         }
         self.anchor = Some(anchor);
         self.cursor = Some(target);
@@ -1271,6 +1283,7 @@ enum ToolbarHover {
     WinMax,
     WinClose,
     Breadcrumb(usize),
+    BreadcrumbChevron(usize),
     PcSearch,
     Split,
     Preview,
@@ -1323,7 +1336,7 @@ struct ShelfLayout {
     bar: (f32, f32, f32, f32),
     header: (f32, f32, f32, f32),
     chips_area: (f32, f32, f32, f32),
-    chips: Vec<(usize, (f32, f32, f32, f32), (f32, f32, f32, f32))>,
+    chips: Vec<ChipHit>,
     overflow_count: usize,
     overflow_rect: Option<(f32, f32, f32, f32)>,
     btn_copy: (f32, f32, f32, f32),
@@ -1356,6 +1369,8 @@ struct GdiRenderer {
     font_small: *mut c_void,
     font_icon: *mut c_void,
     font_icon_sm: *mut c_void,
+    font_ui_h: i32,
+    font_mono_h: i32,
     colors: ThemeColors,
     pen_border: *mut c_void,
     pen_accent: *mut c_void,
@@ -1402,6 +1417,8 @@ impl GdiRenderer {
                 font_small: std::ptr::null_mut(),
                 font_icon: std::ptr::null_mut(),
                 font_icon_sm: std::ptr::null_mut(),
+                font_ui_h: 0,
+                font_mono_h: 0,
                 colors: cfg.colors,
                 pen_border: std::ptr::null_mut(),
                 pen_accent: std::ptr::null_mut(),
@@ -1550,6 +1567,21 @@ impl GdiRenderer {
         self.font_small = Self::make_font(&self.font_ui_face, (11.0 * fs_scale).clamp(9.0, 17.0), dpi, FW_NORMAL);
         self.font_icon = Self::make_font("Segoe Fluent Icons", 13.5, dpi, FW_NORMAL);
         self.font_icon_sm = Self::make_font("Segoe Fluent Icons", 10.5, dpi, FW_NORMAL);
+        let probe_dc = CreateCompatibleDC(std::ptr::null_mut());
+        if !probe_dc.is_null() {
+            let sample = [b'A' as u16];
+            let mut sz = GdiSize::default();
+            let old = SelectObject(probe_dc, self.font_ui);
+            if GetTextExtentPoint32W(probe_dc, sample.as_ptr(), 1, &mut sz) != 0 {
+                self.font_ui_h = sz.cy;
+            }
+            SelectObject(probe_dc, self.font_mono);
+            if GetTextExtentPoint32W(probe_dc, sample.as_ptr(), 1, &mut sz) != 0 {
+                self.font_mono_h = sz.cy;
+            }
+            SelectObject(probe_dc, old);
+            DeleteDC(probe_dc);
+        }
         self.font_dpi = dpi;
     }
 
@@ -1665,6 +1697,11 @@ unsafe fn frame_rect(dc: *mut c_void, l: i32, t: i32, r: i32, b: i32, br: *mut c
     FrameRect(dc, &rc, br);
 }
 
+const ETO_CLIPPED: u32 = 0x0004;
+const TA_LEFT: u32 = 0x0000;
+const TA_RIGHT: u32 = 0x0002;
+const TA_TOP: u32 = 0x0000;
+
 #[inline]
 unsafe fn draw_text(
     dc: *mut c_void,
@@ -1685,6 +1722,72 @@ unsafe fn draw_text(
         bottom: b,
     };
     DrawTextW(dc, text.as_ptr(), text.len() as i32, &mut rc, flags);
+}
+
+#[inline]
+unsafe fn draw_text_eto_left(
+    dc: *mut c_void,
+    text: &[u16],
+    l: i32,
+    t: i32,
+    r: i32,
+    b: i32,
+    font_h: i32,
+) {
+    if text.is_empty() || r <= l || b <= t {
+        return;
+    }
+    let rc = GdiRect {
+        left: l,
+        top: t,
+        right: r,
+        bottom: b,
+    };
+    let y = t + ((b - t) - font_h) / 2;
+    ExtTextOutW(
+        dc,
+        l,
+        y,
+        ETO_CLIPPED,
+        &rc,
+        text.as_ptr(),
+        text.len() as u32,
+        std::ptr::null(),
+    );
+}
+
+#[inline]
+unsafe fn draw_text_eto_right(
+    dc: *mut c_void,
+    text: &[u16],
+    l: i32,
+    t: i32,
+    r: i32,
+    b: i32,
+    font_h: i32,
+) {
+    if text.is_empty() || r <= l || b <= t {
+        return;
+    }
+    let rc = GdiRect {
+        left: l,
+        top: t,
+        right: r,
+        bottom: b,
+    };
+    let y = t + ((b - t) - font_h) / 2;
+    SetTextAlign(dc, TA_RIGHT | TA_TOP);
+    ExtTextOutW(
+        dc,
+        r,
+        y,
+        ETO_CLIPPED,
+        &rc,
+        text.as_ptr(),
+        text.len() as u32,
+        std::ptr::null(),
+    );
+    SetTextAlign(dc, TA_LEFT | TA_TOP);
 }
 
 fn char_to_byte(s: &str, char_idx: usize) -> usize {
@@ -1740,6 +1843,8 @@ struct AppState {
     addr_edit: String,
     addr_edit_utf16: Vec<u16>,
     addr_select_all: bool,
+    addr_ac_matches: Vec<String>,
+    addr_ac_idx: usize,
     inline_text: String,
     inline_utf16: Vec<u16>,
     inline_select_len: usize,
@@ -1760,6 +1865,7 @@ struct AppState {
     pressed_header: Option<(bool, SortKey)>,
     shell_open_results: std::sync::Arc<std::sync::Mutex<Vec<ShellOpenOutcome>>>,
     crumb_hits: Vec<(f32, f32, PathBuf, usize)>,
+    crumb_chev_hits: Vec<CrumbChevHit>,
     dragging_thumb: bool,
     dragging_pane_right: bool,
     drag_offset_y: f32,
@@ -1796,8 +1902,13 @@ struct AppState {
     last_scroll_tick: Instant,
     mouse_tracked: bool,
     folder_views: std::collections::HashMap<String, (f32, Option<String>)>,
-    deferred_initial_dir_sizes: Option<(u64, u64, Vec<(u32, PathBuf)>)>,
+    deferred_initial_dir_sizes: Option<DeferredDirSizes>,
 }
+
+type RectF = (f32, f32, f32, f32);
+type ChipHit = (usize, RectF, RectF);
+type CrumbChevHit = (f32, f32, i32, i32, PathBuf, usize, Option<String>);
+type DeferredDirSizes = (u64, u64, Vec<(u32, PathBuf)>);
 
 impl AppState {
     #[inline]
@@ -2326,8 +2437,8 @@ impl AppState {
 
     #[inline]
     fn tab_mut(&mut self) -> &mut Tab {
-        if self.right_active && self.right_tab.is_some() {
-            return self.right_tab.as_mut().unwrap();
+        if let (true, Some(rt)) = (self.right_active, self.right_tab.as_mut()) {
+            return rt;
         }
         &mut self.tabs[self.active_tab]
     }
@@ -2368,10 +2479,10 @@ impl AppState {
     fn recycle_bar_layout_dip(
         &self,
     ) -> Option<(
-        (f32, f32, f32, f32),
-        (f32, f32, f32, f32),
-        (f32, f32, f32, f32),
-        (f32, f32, f32, f32),
+        RectF,
+        RectF,
+        RectF,
+        RectF,
     )> {
         if !self.has_recycle_bar() {
             return None;
@@ -2650,6 +2761,7 @@ impl AppState {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn paint_preview_pane(
         gdi: &GdiRenderer,
         preview: &crate::preview::PreviewData,
@@ -3573,8 +3685,8 @@ impl AppState {
         let list_bot = self.list_bottom();
         if y >= self.body_top() && y < list_bot {
             if let Some(is_r) = self.pane_at_x(x) {
-                let t = if is_r && self.right_tab.is_some() {
-                    self.right_tab.as_ref().unwrap()
+                let t = if is_r {
+                    self.right_tab.as_ref().unwrap_or(&self.tabs[self.active_tab])
                 } else {
                     &self.tabs[self.active_tab]
                 };
@@ -3920,6 +4032,7 @@ impl AppState {
         self.show_sidebar = self.config.show_sidebar;
         LIVE_ROW_H.store(self.config.row_height.round() as u32, Ordering::Relaxed);
         crate::model::set_show_hidden(self.config.show_hidden);
+        crate::conflict::set_theme(&self.config);
         crate::ops::set_configured_copy_threads(self.config.copy_threads);
         unsafe {
             self.gdi.apply_config(&self.config, self.dpi);
@@ -4494,6 +4607,19 @@ impl AppState {
                 self.cut_all = false;
                 self.cut_names.clear();
                 clipboard_clear(self.hwnd);
+            }
+            if sum.was_move && !sum.moved_pairs.is_empty() {
+                self.history.push(crate::history::UndoAction::Move {
+                    pairs: sum.moved_pairs,
+                });
+            } else if sum.label == "Recycle"
+                && sum.errors == 0
+                && !sum.cancelled
+                && !sum.recycled_paths.is_empty()
+            {
+                self.history.push(crate::history::UndoAction::Recycle {
+                    paths: sum.recycled_paths,
+                });
             }
             let secs = (sum.elapsed_ms / 1000.0).max(0.000_001);
             let fps = sum.files as f64 / secs;
@@ -5076,15 +5202,103 @@ impl AppState {
         self.focus = FocusMode::AddressBar;
         self.addr_edit = self.tab().dir.to_string_lossy().into_owned();
         self.addr_select_all = true;
+        self.addr_ac_matches.clear();
+        self.addr_ac_idx = 0;
         self.sync_addr_utf16();
         self.invalidate();
     }
 
     fn sync_addr_utf16(&mut self) {
-        self.addr_edit_utf16 = format!("{}|", self.addr_edit).encode_utf16().collect();
+        if self.addr_ac_matches.len() > 1 {
+            self.addr_edit_utf16 = format!(
+                "{}|   [{}/{}]",
+                self.addr_edit,
+                self.addr_ac_idx + 1,
+                self.addr_ac_matches.len()
+            )
+            .encode_utf16()
+            .collect();
+        } else {
+            self.addr_edit_utf16 = format!("{}|", self.addr_edit).encode_utf16().collect();
+        }
+    }
+
+    fn clear_addr_autocomplete(&mut self) {
+        self.addr_ac_matches.clear();
+        self.addr_ac_idx = 0;
+    }
+
+    fn addr_autocomplete(&mut self, reverse: bool) {
+        if self.addr_ac_matches.is_empty() {
+            let base_dir = self.tab().dir.clone();
+            let matches = complete_dir_prefix(&self.addr_edit, &base_dir, self.config.show_hidden);
+            if matches.is_empty() {
+                return;
+            }
+            if matches.len() == 1 {
+                let mut chosen = matches[0].clone();
+                if !chosen.ends_with('\\') {
+                    chosen.push('\\');
+                }
+                self.addr_edit = chosen;
+                self.addr_select_all = false;
+                self.clear_addr_autocomplete();
+                self.sync_addr_utf16();
+                self.invalidate();
+                return;
+            }
+            self.addr_ac_matches = matches;
+            self.addr_ac_idx = if reverse {
+                self.addr_ac_matches.len() - 1
+            } else {
+                0
+            };
+        } else {
+            let n = self.addr_ac_matches.len();
+            if reverse {
+                self.addr_ac_idx = (self.addr_ac_idx + n - 1) % n;
+            } else {
+                self.addr_ac_idx = (self.addr_ac_idx + 1) % n;
+            }
+        }
+        self.addr_edit = self.addr_ac_matches[self.addr_ac_idx].clone();
+        self.addr_select_all = false;
+        self.sync_addr_utf16();
+        self.invalidate();
+    }
+
+    fn open_breadcrumb_menu(
+        &mut self,
+        client_x: i32,
+        client_y: i32,
+        dir: &Path,
+        active_child: Option<&str>,
+    ) {
+        if !dir.is_dir() {
+            return;
+        }
+        let entries = list_breadcrumb_subdirs(dir, self.config.show_hidden);
+        let mut pt = windows::Win32::Foundation::POINT {
+            x: client_x,
+            y: client_y,
+        };
+        unsafe {
+            ClientToScreen(self.hwnd.0, &mut pt);
+        }
+        if let Some(picked) = crate::menu::show_breadcrumb_menu(
+            self.hwnd,
+            pt.x,
+            pt.y,
+            &entries,
+            active_child,
+        ) {
+            self.status_flash = None;
+            self.navigate(picked, true);
+        }
     }
 
     fn commit_addr_edit(&mut self) {
+        self.clear_addr_autocomplete();
         let trimmed = self.addr_edit.trim().trim_matches('"');
         if !trimmed.is_empty() {
             self.status_flash = None;
@@ -5548,13 +5762,14 @@ impl AppState {
             self.gdi.ensure_backbuffer(screen_dc, px_w, px_h);
             let dc = self.gdi.mem_dc;
             let gdi = &self.gdi;
-            let tab = if self.right_active && self.right_tab.is_some() {
-                self.right_tab.as_ref().unwrap()
+            let tab = if self.right_active {
+                self.right_tab.as_ref().unwrap_or(&self.tabs[self.active_tab])
             } else {
                 &self.tabs[self.active_tab]
             };
             let icons = &mut self.icons;
             let crumb_hits = &mut self.crumb_hits;
+        let crumb_chev_hits = &mut self.crumb_chev_hits;
             let orig_font = SelectObject(dc, gdi.font_ui);
             let r_pill = s_px(6.0, scale).max(4);
             let r_sm = s_px(4.0, scale).max(3);
@@ -5766,6 +5981,7 @@ impl AppState {
             SetTextColor(dc, gdi.colors.text);
             if creating_folder || entering_pwd || naming_zip {
                 crumb_hits.clear();
+                crumb_chev_hits.clear();
                 let mut label_buf = [0u16; 16];
                 let lbl: &[u8] = if entering_pwd {
                     b"Password: "
@@ -5793,6 +6009,7 @@ impl AppState {
                 );
             } else if editing_addr {
                 crumb_hits.clear();
+                crumb_chev_hits.clear();
                 draw_text(
                     dc,
                     &self.addr_edit_utf16,
@@ -5805,6 +6022,7 @@ impl AppState {
             } else {
                 // Clickable Breadcrumbs
                 crumb_hits.clear();
+                crumb_chev_hits.clear();
                 let crumbs = parse_breadcrumbs(&tab.dir);
                 if crumbs.is_empty() {
                     draw_text(
@@ -5891,11 +6109,48 @@ impl AppState {
                         draw_text(dc, lbl, sx1 + pad_h, ay1, sx2 - pad_h, ay2, DT_BASE | DT_LEFT);
                         crumb_hits.push((sx1 as f32 / scale, sx2 as f32 / scale, path.clone(), i));
                         cx = sx2;
-                        if i < last_idx && cx + chev_w < ax2 - s_px(6.0, scale) {
+                        if cx + chev_w < ax2 - s_px(6.0, scale) {
+                            let chev_hov =
+                                self.hovered_toolbar == ToolbarHover::BreadcrumbChevron(i);
+                            if chev_hov {
+                                fill_round_rect(
+                                    dc,
+                                    cx,
+                                    ay1 + s_px(3.0, scale),
+                                    cx + chev_w,
+                                    ay2 - s_px(3.0, scale),
+                                    r_sm,
+                                    gdi.br_hover,
+                                );
+                            }
                             SelectObject(dc, gdi.font_icon_sm);
-                            SetTextColor(dc, gdi.colors.muted);
+                            SetTextColor(
+                                dc,
+                                if chev_hov {
+                                    gdi.colors.text
+                                } else {
+                                    gdi.colors.muted
+                                },
+                            );
                             let chev = [0xE76Cu16];
                             draw_text(dc, &chev, cx, ay1 + 1, cx + chev_w, ay2, DT_BASE | DT_CENTER);
+                            let active_child = if i < last_idx {
+                                crumbs[i + 1]
+                                    .1
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                            } else {
+                                None
+                            };
+                            crumb_chev_hits.push((
+                                cx as f32 / scale,
+                                (cx + chev_w) as f32 / scale,
+                                cx,
+                                ay2,
+                                path.clone(),
+                                i,
+                                active_child,
+                            ));
                             cx += chev_w;
                         }
                     }
@@ -7376,7 +7631,7 @@ unsafe fn draw_file_pane(
                 let mut stem_size = GdiSize::default();
                 GetTextExtentPoint32W(dc, stem.as_ptr(), stem.len() as i32, &mut stem_size);
                 if name_right_px - name_left_px >= stem_size.cx + pad4 {
-                    draw_text(dc, stem, name_left_px, y1, name_right_px, y2, DT_BASE | DT_LEFT);
+                    draw_text_eto_left(dc, stem, name_left_px, y1, name_right_px, y2, gdi.font_ui_h);
                     SetTextColor(dc, gdi.colors.muted);
                     draw_text(
                         dc,
@@ -7441,14 +7696,14 @@ unsafe fn draw_file_pane(
             }
         }
 
-        draw_text(
+        draw_text_eto_right(
             dc,
             &size_buf[..size_len],
             size_left_px,
             y1,
             date_left_px - pad12,
             y2,
-            DT_BASE | DT_RIGHT,
+            gdi.font_mono_h,
         );
 
         if show_date {
@@ -7456,14 +7711,14 @@ unsafe fn draw_file_pane(
                 *tab.listing.modified.get_unchecked(idx as usize),
                 &mut date_buf,
             );
-            draw_text(
+            draw_text_eto_right(
                 dc,
                 &date_buf[..date_len],
                 date_left_px,
                 y1,
                 date_right_px - pad8,
                 y2,
-                DT_BASE | DT_RIGHT,
+                gdi.font_mono_h,
             );
         }
 
@@ -7820,7 +8075,7 @@ pub fn run(initial_dir: &str) -> Result<()> {
 
         let app_icon = windows::Win32::UI::WindowsAndMessaging::LoadIconW(
             Some(hinst),
-            windows::core::PCWSTR(1 as *const u16),
+            windows::core::PCWSTR(std::ptr::dangling::<u16>()),
         )
         .unwrap_or_default();
 
@@ -7858,6 +8113,7 @@ pub fn run(initial_dir: &str) -> Result<()> {
         LIVE_ROW_H.store(config.row_height.round() as u32, Ordering::Relaxed);
         LIVE_FONT_SIZE_TENTHS.store((config.font_size * 10.0).round() as u32, Ordering::Relaxed);
         crate::model::set_show_hidden(config.show_hidden);
+        crate::conflict::set_theme(&config);
         crate::ops::set_configured_copy_threads(config.copy_threads);
         apply_dwm_theme(hwnd, &config);
         SetWindowPos(
@@ -7973,6 +8229,8 @@ pub fn run(initial_dir: &str) -> Result<()> {
             addr_edit: String::new(),
             addr_edit_utf16: Vec::new(),
             addr_select_all: false,
+            addr_ac_matches: Vec::new(),
+            addr_ac_idx: 0,
             inline_text: String::new(),
             inline_utf16: Vec::new(),
             inline_select_len: 0,
@@ -7993,6 +8251,7 @@ pub fn run(initial_dir: &str) -> Result<()> {
             pressed_header: None,
             shell_open_results: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             crumb_hits: Vec::new(),
+            crumb_chev_hits: Vec::new(),
             dragging_thumb: false,
             dragging_pane_right: false,
             drag_offset_y: 0.0,
@@ -8577,7 +8836,7 @@ unsafe fn handle_chrome_lbutton_down(
             return true;
         }
         if y < cmd_top {
-            if x >= 8.0 && x < NAV_AREA_W - 4.0 {
+            if (8.0..NAV_AREA_W - 4.0).contains(&x) {
                 let bi = ((x - 8.0) / (NAV_BTN_W + 2.0)).floor() as usize;
                 match bi {
                     0 => {
@@ -8620,6 +8879,20 @@ unsafe fn handle_chrome_lbutton_down(
             let addr_rc = state.addr_rect_dip();
             if pt_in_rect(x, y, addr_rc) {
                 if state.focus == FocusMode::List {
+                    if let Some((_, _, px_x, px_y, parent_dir, _, active_child)) = state
+                        .crumb_chev_hits
+                        .iter()
+                        .find(|(c1, c2, _, _, _, _, _)| x >= *c1 && x <= *c2)
+                        .cloned()
+                    {
+                        state.open_breadcrumb_menu(
+                            px_x,
+                            px_y,
+                            &parent_dir,
+                            active_child.as_deref(),
+                        );
+                        return true;
+                    }
                     if let Some(target) = state
                         .crumb_hits
                         .iter()
@@ -8966,6 +9239,7 @@ unsafe fn open_context_menu_safe(
             has_clipboard_files: clipboard_has_files(),
             show_sidebar: show_sb,
             can_open_terminal: folder_target.is_some(),
+            can_open_explorer: !in_zip && !in_recycle && (on_background || sel_count == 1),
             can_pin,
             target_is_pinned,
             active_theme: &active_theme,
@@ -8994,6 +9268,17 @@ unsafe fn open_context_menu_safe(
             FastMenuAction::OpenTerminal => {
                 if let Some(ref target) = folder_target {
                     state.open_terminal_at(target);
+                }
+            }
+            FastMenuAction::OpenInExplorer => {
+                let (target, select_item) = if !on_background && names.len() == 1 {
+                    let p = dir.join(&names[0]);
+                    (p, !single_is_dir)
+                } else {
+                    (dir.clone(), false)
+                };
+                if let Err(e) = crate::win_e_hook::open_in_windows_explorer(&target, select_item) {
+                    eprintln!("[explorer] {e}");
                 }
             }
             FastMenuAction::TogglePinQuickAccess => {
@@ -9026,7 +9311,10 @@ unsafe fn open_context_menu_safe(
                 state.show_sidebar = !state.show_sidebar;
                 state.invalidate();
             }
-            FastMenuAction::SetTheme(tname) => state.apply_theme_preset(&tname, true),
+            FastMenuAction::SetTheme(tname) => {
+                state.apply_theme_preset(&tname, true);
+                crate::conflict::set_theme(&state.config);
+            }
             FastMenuAction::OpenSettings => state.open_settings_window(),
             FastMenuAction::OpenConfig => state.open_config_in_editor(),
             FastMenuAction::ReloadConfig => state.reload_config_file(),
@@ -9578,7 +9866,7 @@ unsafe extern "system" fn wndproc(
                         state.col_date_w,
                         is_rec,
                     );
-                    let max_size = ((pane_inner_right - size_left - if show_date { state.col_date_w } else { 0.0 } - orig_res).max(64.0)).min(240.0);
+                    let max_size = (pane_inner_right - size_left - if show_date { state.col_date_w } else { 0.0 } - orig_res).clamp(64.0, 240.0);
                     let w = (x - size_left).clamp(64.0, max_size).round();
                     state.col_size_w = w;
                     LIVE_SIZE_COL_W.store(w as i32, std::sync::atomic::Ordering::Relaxed);
@@ -9591,7 +9879,7 @@ unsafe extern "system" fn wndproc(
                         state.col_date_w,
                         is_rec,
                     );
-                    let max_date = ((pane_inner_right - date_left - orig_res).max(96.0)).min(260.0);
+                    let max_date = (pane_inner_right - date_left - orig_res).clamp(96.0, 260.0);
                     let w = (x - date_left).clamp(96.0, max_date).round();
                     state.col_date_w = w;
                     LIVE_DATE_COL_W.store(w as i32, std::sync::atomic::Ordering::Relaxed);
@@ -9604,7 +9892,7 @@ unsafe extern "system" fn wndproc(
                         state.col_date_w,
                         true,
                     );
-                    let max_orig = ((pane_inner_right - date_right).max(100.0)).min(520.0);
+                    let max_orig = (pane_inner_right - date_right).clamp(100.0, 520.0);
                     let w = (x - date_right).clamp(100.0, max_orig).round();
                     state.col_orig_w = w;
                     LIVE_ORIG_COL_W.store(w as i32, std::sync::atomic::Ordering::Relaxed);
@@ -9704,8 +9992,8 @@ unsafe extern "system" fn wndproc(
                 return LRESULT(0);
             }
             if state.dragging_thumb {
-                let target_tab = if state.dragging_pane_right && state.right_tab.is_some() {
-                    state.right_tab.as_ref().unwrap()
+                let target_tab = if state.dragging_pane_right {
+                    state.right_tab.as_ref().unwrap_or(&state.tabs[state.active_tab])
                 } else {
                     &state.tabs[state.active_tab]
                 };
@@ -9770,7 +10058,7 @@ unsafe extern "system" fn wndproc(
                 } else if pt_in_rect(x, y, state.cmd_toggle_rect_dip()) {
                     new_tb_hov = ToolbarHover::CmdBarToggle;
                 } else if y < cmd_top {
-                    if x >= 8.0 && x < NAV_AREA_W - 4.0 {
+                    if (8.0..NAV_AREA_W - 4.0).contains(&x) {
                         let bi = ((x - 8.0) / (NAV_BTN_W + 2.0)).floor() as usize;
                         new_tb_hov = match bi {
                             0 => ToolbarHover::NavBack,
@@ -9784,7 +10072,13 @@ unsafe extern "system" fn wndproc(
                     } else if pt_in_rect(x, y, state.addr_rect_dip())
                         && state.focus == FocusMode::List
                     {
-                        if let Some((_, _, _, idx)) = state
+                        if let Some((_, _, _, _, _, idx, _)) = state
+                            .crumb_chev_hits
+                            .iter()
+                            .find(|(c1, c2, _, _, _, _, _)| x >= *c1 && x <= *c2)
+                        {
+                            new_tb_hov = ToolbarHover::BreadcrumbChevron(*idx);
+                        } else if let Some((_, _, _, idx)) = state
                             .crumb_hits
                             .iter()
                             .find(|(c1, c2, _, _)| x >= *c1 && x <= *c2)
@@ -9829,7 +10123,7 @@ unsafe extern "system" fn wndproc(
             let (new_row_hov, new_pane_r) = if let Some(is_r) = pane_opt {
                 let (hp_left, hp_right) = state.pane_bounds_dip(is_r);
                 let hp_is_rec = if is_r {
-                    state.right_tab.as_ref().map_or(false, |t| t.is_recycle)
+                    state.right_tab.as_ref().is_some_and(|t| t.is_recycle)
                 } else {
                     state.tab().is_recycle
                 };
@@ -9853,8 +10147,8 @@ unsafe extern "system" fn wndproc(
                     }
                 }
                 if y >= list_top && y < list_bot && x <= table_right + 4.0 {
-                    let t = if is_r && state.right_tab.is_some() {
-                        state.right_tab.as_ref().unwrap()
+                    let t = if is_r {
+                        state.right_tab.as_ref().unwrap_or(&state.tabs[state.active_tab])
                     } else {
                         &state.tabs[state.active_tab]
                     };
@@ -9934,7 +10228,7 @@ unsafe extern "system" fn wndproc(
             if let Some(is_r) = state.pane_at_x(x) {
                 let (mp_left, mp_right) = state.pane_bounds_dip(is_r);
                 let mp_is_rec = if is_r {
-                    state.right_tab.as_ref().map_or(false, |t| t.is_recycle)
+                    state.right_tab.as_ref().is_some_and(|t| t.is_recycle)
                 } else {
                     state.tab().is_recycle
                 };
@@ -9947,8 +10241,8 @@ unsafe extern "system" fn wndproc(
                     mp_is_rec,
                 );
                 if y >= list_top && y < list_bot && x <= table_right + 4.0 {
-                    let t = if is_r && state.right_tab.is_some() {
-                        state.right_tab.as_ref().unwrap()
+                    let t = if is_r {
+                        state.right_tab.as_ref().unwrap_or(&state.tabs[state.active_tab])
                     } else {
                         &state.tabs[state.active_tab]
                     };
@@ -10197,11 +10491,11 @@ unsafe extern "system" fn wndproc(
 
         crate::settings_ui::WM_APP_SETTINGS_CHANGED => {
             state.apply_settings_reload();
-            return LRESULT(0);
+            LRESULT(0)
         }
         crate::settings_ui::WM_APP_OPEN_CONFIG_FILE => {
             state.open_config_in_editor();
-            return LRESULT(0);
+            LRESULT(0)
         }
         WM_LBUTTONDBLCLK => {
             if state.focus != FocusMode::GlobalSearch {
@@ -10281,7 +10575,7 @@ unsafe extern "system" fn wndproc(
             if let Some(is_r) = state.pane_at_x(x) {
                 let (dp_left, dp_right) = state.pane_bounds_dip(is_r);
                 let dp_is_rec = if is_r {
-                    state.right_tab.as_ref().map_or(false, |t| t.is_recycle)
+                    state.right_tab.as_ref().is_some_and(|t| t.is_recycle)
                 } else {
                     state.tab().is_recycle
                 };
@@ -10576,6 +10870,7 @@ unsafe extern "system" fn wndproc(
             if ctrl && shift && vk == b'P' as u16 {
                 let next = state.config.next_preset_name().to_string();
                 state.apply_theme_preset(&next, true);
+                crate::conflict::set_theme(&state.config);
                 return LRESULT(0);
             }
             if ctrl && shift && vk == b'C' as u16 {
@@ -10683,15 +10978,29 @@ unsafe extern "system" fn wndproc(
                             state.addr_select_all = false;
                         }
                         state.addr_edit.push_str(&clip);
+                        state.clear_addr_autocomplete();
                         state.sync_addr_utf16();
                         state.invalidate();
                     }
                 } else if ctrl && vk == b'A' as u16 {
                     state.addr_select_all = true;
                     state.invalidate();
+                } else if !ctrl && vk == VK_TAB.0 {
+                    state.addr_autocomplete(shift);
+                } else if vk == VK_RIGHT.0 || vk == VK_END.0 {
+                    if state.addr_select_all {
+                        state.addr_select_all = false;
+                        if !state.addr_edit.is_empty() && !state.addr_edit.ends_with('\\') {
+                            state.addr_edit.push('\\');
+                        }
+                        state.clear_addr_autocomplete();
+                        state.sync_addr_utf16();
+                        state.invalidate();
+                    }
                 } else if vk == VK_RETURN.0 {
                     state.commit_addr_edit();
                 } else if vk == VK_ESCAPE.0 {
+                    state.clear_addr_autocomplete();
                     state.focus = FocusMode::List;
                     state.invalidate();
                 } else if vk == VK_BACK.0 {
@@ -10701,6 +11010,7 @@ unsafe extern "system" fn wndproc(
                     } else {
                         state.addr_edit.pop();
                     }
+                    state.clear_addr_autocomplete();
                     state.sync_addr_utf16();
                     state.invalidate();
                 }
@@ -10877,6 +11187,7 @@ unsafe extern "system" fn wndproc(
                                 state.addr_select_all = false;
                             }
                             state.addr_edit.push(ch);
+                            state.clear_addr_autocomplete();
                             state.sync_addr_utf16();
                             state.invalidate();
                         }
@@ -11050,9 +11361,9 @@ fn run_diagnostics(test_open: bool) -> i32 {
     let c1 = parse_breadcrumbs(Path::new(r"C:\"));
     let c2 = parse_breadcrumbs(Path::new(r"C:\Users\mahan\fastfm\"));
     let crumb_ok = c1.len() == 1
-        && c1[0].1 == PathBuf::from(r"C:\")
+        && c1[0].1 == *r"C:\"
         && c2.len() == 4
-        && c2[3].1 == PathBuf::from(r"C:\Users\mahan\fastfm");
+        && c2[3].1 == *r"C:\Users\mahan\fastfm";
     record(
         "T02_breadcrumbs",
         crumb_ok,
@@ -11434,7 +11745,7 @@ mod tests {
     #[test]
     fn test_format_scan_ms() {
         assert_eq!(format_scan_ms(0.04), "<0.1 ms");
-        assert_eq!(format_scan_ms(3.14), "3.1 ms");
+        assert_eq!(format_scan_ms(3.12), "3.1 ms");
         assert_eq!(format_scan_ms(9.94), "9.9 ms");
         assert_eq!(format_scan_ms(12.6), "13 ms");
     }
@@ -11593,3 +11904,107 @@ unsafe fn draw_marquee_rect(
 
 
 
+
+fn list_breadcrumb_subdirs(dir: &Path, show_hidden: bool) -> Vec<(String, PathBuf)> {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<(String, PathBuf)> = Vec::new();
+    for entry in rd.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        let is_dir = if ft.is_dir() {
+            true
+        } else if ft.is_symlink() {
+            path.is_dir()
+        } else {
+            false
+        };
+        if !is_dir {
+            continue;
+        }
+        if !show_hidden {
+            if let Ok(meta) = entry.metadata() {
+                if (meta.file_attributes() & FILE_ATTRIBUTE_HIDDEN) != 0 {
+                    continue;
+                }
+            }
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        entries.push((name, path));
+        if entries.len() >= 200 {
+            break;
+        }
+    }
+    entries.sort_by_key(|a| a.0.to_ascii_lowercase());
+    entries
+}
+
+fn complete_dir_prefix(input: &str, base_dir: &Path, show_hidden: bool) -> Vec<String> {
+    let raw = input.trim().trim_matches('"');
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    let norm = raw.replace('/', "\\");
+    let (parent, prefix) = if norm.len() == 2
+        && norm.as_bytes()[1] == b':'
+        && norm.as_bytes()[0].is_ascii_alphabetic()
+    {
+        (format!("{norm}\\"), String::new())
+    } else if let Some(sep) = norm.rfind('\\') {
+        (norm[..=sep].to_string(), norm[sep + 1..].to_string())
+    } else {
+        let mut p = base_dir.to_string_lossy().replace('/', "\\");
+        if !p.is_empty() && !p.ends_with('\\') {
+            p.push('\\');
+        }
+        (p, norm)
+    };
+    let prefix_low = prefix.to_ascii_lowercase();
+    let subdirs = list_breadcrumb_subdirs(Path::new(&parent), show_hidden);
+    subdirs
+        .into_iter()
+        .filter(|(name, _)| prefix_low.is_empty() || name.to_ascii_lowercase().starts_with(&prefix_low))
+        .map(|(name, _)| format!("{parent}{name}"))
+        .collect()
+}
+
+#[cfg(test)]
+mod phase1_nav_tests {
+    use super::*;
+
+    #[test]
+    fn test_complete_dir_prefix_and_breadcrumb_subdirs() {
+        let base = std::env::temp_dir().join(format!("fastfm_p1_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("Alpha")).unwrap();
+        std::fs::create_dir_all(base.join("Alps")).unwrap();
+        std::fs::create_dir_all(base.join("Beta")).unwrap();
+        std::fs::write(base.join("AlsoFile.txt"), b"x").unwrap();
+
+        let subdirs = list_breadcrumb_subdirs(&base, true);
+        let names: Vec<&str> = subdirs.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, vec!["Alpha", "Alps", "Beta"]);
+
+        let m_al = complete_dir_prefix(&format!("{}\\al", base.display()), &base, true);
+        assert_eq!(m_al.len(), 2);
+        assert!(m_al[0].ends_with("\\Alpha"));
+        assert!(m_al[1].ends_with("\\Alps"));
+
+        let m_rel = complete_dir_prefix("al", &base, true);
+        assert_eq!(m_rel.len(), 2);
+        assert!(m_rel[0].ends_with("\\Alpha"));
+        assert!(m_rel[1].ends_with("\\Alps"));
+
+        let m_be = complete_dir_prefix(&format!("{}\\be", base.display()), &base, true);
+        assert_eq!(m_be.len(), 1);
+        assert!(m_be[0].ends_with("\\Beta"));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
