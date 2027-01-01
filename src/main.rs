@@ -3,6 +3,7 @@
 mod archive;
 mod bench;
 mod config;
+mod conflict;
 mod ctxmenu;
 mod dirsize;
 mod dnd;

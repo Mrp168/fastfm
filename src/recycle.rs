@@ -396,6 +396,37 @@ pub fn restore_items(items: &[RecycleItemMeta]) -> (usize, usize, Option<String>
     (restored, errors, last_err)
 }
 
+pub fn restore_most_recent_for_paths(orig_paths: &[PathBuf]) -> Result<usize, String> {
+    let mut dummy = DirListing::with_capacity(64);
+    let (metas, _) = scan_recycle_bin(&mut dummy)?;
+    let mut to_restore: Vec<RecycleItemMeta> = Vec::new();
+    let mut used_info: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+
+    for orig in orig_paths {
+        let want = orig.to_string_lossy().to_ascii_lowercase();
+        if let Some(best) = metas
+            .iter()
+            .filter(|m| {
+                !used_info.contains(&m.info_path)
+                    && m.original_path.to_string_lossy().to_ascii_lowercase() == want
+            })
+            .max_by_key(|m| m.deleted_ft)
+        {
+            used_info.insert(best.info_path.clone());
+            to_restore.push(best.clone());
+        }
+    }
+
+    if to_restore.is_empty() {
+        return Err("Item(s) no longer found in Recycle Bin".to_string());
+    }
+    let (restored, errors, last_err) = restore_items(&to_restore);
+    if errors > 0 {
+        return Err(last_err.unwrap_or_else(|| format!("Restore failed ({errors} error(s))")));
+    }
+    Ok(restored)
+}
+
 pub fn delete_items_permanently(items: &[RecycleItemMeta]) -> (usize, usize, Option<String>) {
     let mut deleted = 0usize;
     let mut errors = 0usize;

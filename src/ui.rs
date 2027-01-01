@@ -3924,6 +3924,7 @@ impl AppState {
         self.show_sidebar = self.config.show_sidebar;
         LIVE_ROW_H.store(self.config.row_height.round() as u32, Ordering::Relaxed);
         crate::model::set_show_hidden(self.config.show_hidden);
+        crate::conflict::set_theme(&self.config);
         crate::ops::set_configured_copy_threads(self.config.copy_threads);
         unsafe {
             self.gdi.apply_config(&self.config, self.dpi);
@@ -4498,6 +4499,19 @@ impl AppState {
                 self.cut_all = false;
                 self.cut_names.clear();
                 clipboard_clear(self.hwnd);
+            }
+            if sum.was_move && !sum.moved_pairs.is_empty() {
+                self.history.push(crate::history::UndoAction::Move {
+                    pairs: sum.moved_pairs,
+                });
+            } else if sum.label == "Recycle"
+                && sum.errors == 0
+                && !sum.cancelled
+                && !sum.recycled_paths.is_empty()
+            {
+                self.history.push(crate::history::UndoAction::Recycle {
+                    paths: sum.recycled_paths,
+                });
             }
             let secs = (sum.elapsed_ms / 1000.0).max(0.000_001);
             let fps = sum.files as f64 / secs;
@@ -7991,6 +8005,7 @@ pub fn run(initial_dir: &str) -> Result<()> {
         LIVE_ROW_H.store(config.row_height.round() as u32, Ordering::Relaxed);
         LIVE_FONT_SIZE_TENTHS.store((config.font_size * 10.0).round() as u32, Ordering::Relaxed);
         crate::model::set_show_hidden(config.show_hidden);
+        crate::conflict::set_theme(&config);
         crate::ops::set_configured_copy_threads(config.copy_threads);
         apply_dwm_theme(hwnd, &config);
         SetWindowPos(
@@ -9188,7 +9203,10 @@ unsafe fn open_context_menu_safe(
                 state.show_sidebar = !state.show_sidebar;
                 state.invalidate();
             }
-            FastMenuAction::SetTheme(tname) => state.apply_theme_preset(&tname, true),
+            FastMenuAction::SetTheme(tname) => {
+                state.apply_theme_preset(&tname, true);
+                crate::conflict::set_theme(&state.config);
+            }
             FastMenuAction::OpenSettings => state.open_settings_window(),
             FastMenuAction::OpenConfig => state.open_config_in_editor(),
             FastMenuAction::ReloadConfig => state.reload_config_file(),
@@ -10744,6 +10762,7 @@ unsafe extern "system" fn wndproc(
             if ctrl && shift && vk == b'P' as u16 {
                 let next = state.config.next_preset_name().to_string();
                 state.apply_theme_preset(&next, true);
+                crate::conflict::set_theme(&state.config);
                 return LRESULT(0);
             }
             if ctrl && shift && vk == b'C' as u16 {
