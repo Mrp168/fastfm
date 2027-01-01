@@ -11,7 +11,7 @@ static SETTINGS_HWND: AtomicIsize = AtomicIsize::new(0);
 static CLASS_REGISTERED: AtomicBool = AtomicBool::new(false);
 
 const WIN_W_DIP: f32 = 620.0;
-const WIN_H_DIP: f32 = 436.0;
+const WIN_H_DIP: f32 = 474.0;
 const NAV_W_DIP: f32 = 142.0;
 const FOOT_H_DIP: f32 = 42.0;
 
@@ -255,6 +255,7 @@ enum ControlId {
     TabPerformance,
     TabWindows,
     Theme(usize),
+    CustomColor(u8),
     Density(u8),
     FontDec,
     FontInc,
@@ -370,6 +371,29 @@ impl SettingsState {
                     self.save_and_notify(format!("Theme: {name}"));
                     return;
                 }
+            }
+            ControlId::CustomColor(slot) => {
+                let current = self.cfg.custom_color_slot(slot);
+                let seed = [
+                    self.cfg.colors.main,
+                    self.cfg.colors.surface,
+                    self.cfg.colors.accent,
+                    self.cfg.colors.text,
+                    self.cfg.colors.dir,
+                    self.cfg.colors.zip,
+                ];
+                if let Some(picked) = pick_native_color(self.hwnd, current, &seed) {
+                    let label = match slot {
+                        0 => "Main",
+                        1 => "Surface",
+                        2 => "Accent",
+                        3 => "Text",
+                        _ => "Folders",
+                    };
+                    self.cfg.set_custom_color(slot, picked);
+                    self.save_and_notify(format!("Custom {label}"));
+                }
+                return;
             }
             ControlId::Density(d) => {
                 self.cfg.row_height = match d {
@@ -568,11 +592,11 @@ impl SettingsState {
             Category::Appearance => {
                 self.draw_section_header(mem_dc, cx, &mut y, cw, "Theme");
 
-                // 3x3 compact two-tone swatches
+                // 4x3 compact two-tone swatches (10 presets + Custom card)
                 let cols = 3;
-                let gap = self.px(6.0);
+                let gap = self.px(5.0);
                 let cell_w = (cw - gap * (cols - 1)) / cols;
-                let cell_h = self.px(30.0);
+                let cell_h = self.px(27.0);
                 for (i, &name) in PRESETS.iter().enumerate() {
                     let col = (i as i32) % cols;
                     let row = (i as i32) / cols;
@@ -606,8 +630,81 @@ impl SettingsState {
                     );
                     self.hits.push(HitBox { id: cid, rc: brc });
                 }
-                let rows = ((PRESETS.len() as i32) + cols - 1) / cols;
-                y += rows * (cell_h + gap) + self.px(12.0);
+
+                // Span remaining cells on last row with Custom theme indicator (opens Accent picker)
+                let custom_active = self.cfg.theme_name == "custom";
+                let last_row = (PRESETS.len() as i32) / cols;
+                let cust_col = (PRESETS.len() as i32) % cols;
+                if cust_col > 0 {
+                    let rx = cx + cust_col * (cell_w + gap);
+                    let ry = y + last_row * (cell_h + gap);
+                    let span_cols = cols - cust_col;
+                    let span_w = cell_w * span_cols + gap * (span_cols - 1);
+                    let brc = Rect { left: rx, top: ry, right: rx + span_w, bottom: ry + cell_h };
+                    let cid = ControlId::CustomColor(2);
+                    let hov = self.hovered == Some(cid);
+                    let bg = if custom_active { c.select } else if hov { c.hover } else { c.surface };
+                    let bd = if custom_active { c.accent } else { c.border };
+                    draw_round(mem_dc, brc, self.px(4.0), bg, Some(bd));
+
+                    let sw = self.px(12.0);
+                    let sx = rx + self.px(8.0);
+                    let sy = ry + (cell_h - sw) / 2;
+                    fill_solid(mem_dc, Rect { left: sx, top: sy, right: sx + sw / 2, bottom: sy + sw }, c.main);
+                    fill_solid(mem_dc, Rect { left: sx + sw / 2, top: sy, right: sx + sw, bottom: sy + sw }, c.accent);
+                    draw_outline(mem_dc, Rect { left: sx, top: sy, right: sx + sw, bottom: sy + sw }, c.border);
+
+                    let label = if custom_active { "Custom (Active)" } else { "Custom..." };
+                    draw_str(
+                        mem_dc,
+                        if custom_active { self.f_bold } else { self.f_small },
+                        c.text,
+                        label,
+                        Rect { left: sx + sw + self.px(7.0), top: ry, right: brc.right - self.px(4.0), bottom: brc.bottom },
+                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                    );
+                    self.hits.push(HitBox { id: cid, rc: brc });
+                }
+
+                let rows = (PRESETS.len() as i32 + cols - 1) / cols;
+                y += rows * (cell_h + gap) + self.px(6.0);
+
+                // 5-swatch native Win32 color picker strip
+                let slots: [(u8, &str, u32); 5] = [
+                    (0, "Main", c.main),
+                    (1, "Surface", c.surface),
+                    (2, "Accent", c.accent),
+                    (3, "Text", c.text),
+                    (4, "Folders", c.dir),
+                ];
+                let scol_w = (cw - gap * 4) / 5;
+                let sh = self.px(25.0);
+                for (idx, &(slot, label, col_val)) in slots.iter().enumerate() {
+                    let rx = cx + (idx as i32) * (scol_w + gap);
+                    let brc = Rect { left: rx, top: y, right: rx + scol_w, bottom: y + sh };
+                    let cid = ControlId::CustomColor(slot);
+                    let hov = self.hovered == Some(cid);
+                    let bg = if hov { c.hover } else { c.surface };
+                    let bd = if hov || custom_active { c.accent } else { c.border };
+                    draw_round(mem_dc, brc, self.px(4.0), bg, Some(bd));
+
+                    let sw = self.px(11.0);
+                    let sx = rx + self.px(6.0);
+                    let sy = y + (sh - sw) / 2;
+                    fill_solid(mem_dc, Rect { left: sx, top: sy, right: sx + sw, bottom: sy + sw }, col_val);
+                    draw_outline(mem_dc, Rect { left: sx, top: sy, right: sx + sw, bottom: sy + sw }, c.border);
+
+                    draw_str(
+                        mem_dc,
+                        self.f_small,
+                        c.text,
+                        label,
+                        Rect { left: sx + sw + self.px(5.0), top: y, right: brc.right - self.px(3.0), bottom: brc.bottom },
+                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                    );
+                    self.hits.push(HitBox { id: cid, rc: brc });
+                }
+                y += sh + self.px(10.0);
 
                 let cur_d = if self.cfg.row_height <= 25.0 { 0 } else if self.cfg.row_height >= 32.0 { 2 } else { 1 };
                 self.draw_segment_row(
@@ -1177,3 +1274,55 @@ pub fn open_settings_window(owner: HWND, cfg: &AppConfig) {
     }
 }
 
+
+#[repr(C)]
+struct ChooseColorWStruct {
+    l_struct_size: u32,
+    hwnd_owner: *mut c_void,
+    h_instance: *mut c_void,
+    rgb_result: u32,
+    lp_cust_colors: *mut u32,
+    flags: u32,
+    l_cust_data: isize,
+    lpfn_hook: *mut c_void,
+    lp_template_name: *const u16,
+}
+
+#[link(name = "comdlg32")]
+extern "system" {
+    fn ChooseColorW(lpcc: *mut ChooseColorWStruct) -> i32;
+}
+
+const CC_RGBINIT: u32 = 0x0000_0001;
+const CC_FULLOPEN: u32 = 0x0000_0002;
+const CC_ANYCOLOR: u32 = 0x0000_0100;
+
+fn pick_native_color(owner: *mut c_void, initial: u32, seed: &[u32]) -> Option<u32> {
+    let mut cust = [0x00FF_FFFFu32; 16];
+    for (dst, &src) in cust.iter_mut().zip(seed.iter()) {
+        *dst = src;
+    }
+    let mut cc = ChooseColorWStruct {
+        l_struct_size: std::mem::size_of::<ChooseColorWStruct>() as u32,
+        hwnd_owner: owner,
+        h_instance: std::ptr::null_mut(),
+        rgb_result: initial,
+        lp_cust_colors: cust.as_mut_ptr(),
+        flags: CC_RGBINIT | CC_FULLOPEN | CC_ANYCOLOR,
+        l_cust_data: 0,
+        lpfn_hook: std::ptr::null_mut(),
+        lp_template_name: std::ptr::null(),
+    };
+    let ok = unsafe { ChooseColorW(&mut cc) };
+    if ok != 0 { Some(cc.rgb_result) } else { None }
+}
+
+#[cfg(test)]
+mod choose_color_abi_tests {
+    use super::ChooseColorWStruct;
+
+    #[test]
+    fn test_choose_color_struct_abi_size() {
+        assert_eq!(std::mem::size_of::<ChooseColorWStruct>(), 72);
+    }
+}

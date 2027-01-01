@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-pub const PRESETS: [&str; 9] = [
+pub const PRESETS: [&str; 10] = [
     "carbon",
     "graphite",
     "paper",
@@ -11,13 +11,14 @@ pub const PRESETS: [&str; 9] = [
     "monochrome",
     "gruvbox",
     "tokyo",
+    "copper",
 ];
 
 pub const fn rgb(r: u8, g: u8, b: u8) -> u32 {
     (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ThemeColors {
     pub tabbar: u32,
     pub main: u32,
@@ -280,6 +281,32 @@ impl AppConfig {
                     bar_track: rgb(0x29, 0x2E, 0x42),
                 },
             ),
+            "copper" => (
+                "copper",
+                true,
+                ThemeColors {
+                    tabbar: rgb(0x0E, 0x0C, 0x0B),
+                    main: rgb(0x15, 0x13, 0x12),
+                    sidebar: rgb(0x11, 0x0F, 0x0E),
+                    surface: rgb(0x1E, 0x1A, 0x18),
+                    input: rgb(0x12, 0x10, 0x0F),
+                    hover: rgb(0x25, 0x20, 0x1D),
+                    select: rgb(0x36, 0x26, 0x1E),
+                    danger_bg: rgb(0x3A, 0x1D, 0x1E),
+                    border: rgb(0x2D, 0x26, 0x22),
+                    text: rgb(0xEC, 0xE4, 0xDC),
+                    text_cut: rgb(0x75, 0x6B, 0x64),
+                    muted: rgb(0x94, 0x87, 0x7D),
+                    accent: rgb(0xE0, 0x7A, 0x48),
+                    warn: rgb(0xE2, 0xAC, 0x52),
+                    danger: rgb(0xDF, 0x5F, 0x5B),
+                    dir: rgb(0xD9, 0xA7, 0x5A),
+                    zip: rgb(0xB9, 0x83, 0x9B),
+                    thumb: rgb(0x3E, 0x34, 0x2E),
+                    thumb_active: rgb(0x5E, 0x4C, 0x42),
+                    bar_track: rgb(0x24, 0x1F, 0x1C),
+                },
+            ),
             "carbon" => (
                 "carbon",
                 true,
@@ -358,17 +385,27 @@ impl AppConfig {
     }
 
     pub fn load() -> Self {
-        let mut cfg = Self::from_preset("graphite");
         let path = Self::config_path();
         let Ok(content) = fs::read_to_string(&path) else {
-            return cfg;
+            return Self::from_preset("graphite");
         };
+        Self::load_from_str(&content)
+    }
+
+    pub fn load_from_str(content: &str) -> Self {
+        let mut cfg = Self::from_preset("graphite");
+        let mut has_dark_titlebar = false;
+        let mut has_main_override = false;
 
         // Pass 1: apply base theme preset first
         for line in content.lines() {
             if let Some((k, v)) = parse_kv(line) {
                 if k == "theme" {
-                    cfg = Self::from_preset(v);
+                    if v.eq_ignore_ascii_case("custom") {
+                        cfg.theme_name = "custom".to_string();
+                    } else {
+                        cfg = Self::from_preset(v);
+                    }
                 }
             }
         }
@@ -379,7 +416,10 @@ impl AppConfig {
                 continue;
             };
             match k {
-                "dark_titlebar" => cfg.is_dark = v.eq_ignore_ascii_case("true"),
+                "dark_titlebar" => {
+                    cfg.is_dark = v.eq_ignore_ascii_case("true");
+                    has_dark_titlebar = true;
+                }
                 "show_sidebar" => cfg.show_sidebar = v.eq_ignore_ascii_case("true"),
                 "show_statusbar" => cfg.show_statusbar = v.eq_ignore_ascii_case("true"),
                 "show_command_bar" => cfg.show_command_bar = v.eq_ignore_ascii_case("true"),
@@ -408,7 +448,10 @@ impl AppConfig {
                     }
                 }
                 "bg_tabbar" => if let Some(c) = parse_hex_color(v) { cfg.colors.tabbar = c },
-                "bg_main" => if let Some(c) = parse_hex_color(v) { cfg.colors.main = c },
+                "bg_main" => if let Some(c) = parse_hex_color(v) {
+                    cfg.colors.main = c;
+                    has_main_override = true;
+                },
                 "bg_sidebar" => if let Some(c) = parse_hex_color(v) { cfg.colors.sidebar = c },
                 "bg_surface" => if let Some(c) = parse_hex_color(v) { cfg.colors.surface = c },
                 "bg_input" => if let Some(c) = parse_hex_color(v) { cfg.colors.input = c },
@@ -423,7 +466,15 @@ impl AppConfig {
                 _ => {}
             }
         }
-        cfg.pinned_folders = parse_toml_string_array(&content, "pinned_folders");
+        if has_main_override && !has_dark_titlebar {
+            cfg.is_dark = is_color_dark(cfg.colors.main);
+            let dir_step = if cfg.is_dark { 1 } else { -1 };
+            cfg.colors.text_cut = blend_rgb(cfg.colors.main, cfg.colors.text, 0.42);
+            cfg.colors.thumb = shift_rgb(cfg.colors.main, dir_step * 34);
+            cfg.colors.thumb_active = shift_rgb(cfg.colors.main, dir_step * 56);
+            cfg.colors.bar_track = shift_rgb(cfg.colors.main, dir_step * 12);
+        }
+        cfg.pinned_folders = parse_toml_string_array(content, "pinned_folders");
         cfg
     }
 
@@ -500,15 +551,110 @@ impl AppConfig {
         PRESETS[(idx + 1) % PRESETS.len()]
     }
 
-    pub fn save(&self) -> Result<PathBuf, String> {
-        let path = Self::config_path();
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("Cannot create config dir: {e}"))?;
+    pub fn custom_color_slot(&self, slot: u8) -> u32 {
+        match slot {
+            0 => self.colors.main,
+            1 => self.colors.surface,
+            2 => self.colors.accent,
+            3 => self.colors.text,
+            _ => self.colors.dir,
         }
+    }
+
+    pub fn set_custom_color(&mut self, slot: u8, color: u32) {
+        self.theme_name = "custom".to_string();
+        match slot {
+            0 => {
+                self.colors.main = color;
+                self.is_dark = is_color_dark(color);
+                let step = if self.is_dark { 1 } else { -1 };
+                self.colors.tabbar = shift_rgb(color, -step * 9);
+                self.colors.sidebar = shift_rgb(color, -step * 5);
+                self.colors.surface = shift_rgb(color, step * 10);
+                self.colors.input = shift_rgb(color, -step * 4);
+                self.colors.hover = shift_rgb(color, step * 16);
+                self.colors.select = blend_rgb(color, self.colors.accent, 0.22);
+                self.colors.border = shift_rgb(color, step * 24);
+                self.colors.thumb = shift_rgb(color, step * 36);
+                self.colors.thumb_active = shift_rgb(color, step * 58);
+                self.colors.bar_track = shift_rgb(color, step * 14);
+                self.colors.danger_bg = blend_rgb(color, self.colors.danger, 0.20);
+                self.colors.muted = blend_rgb(color, self.colors.text, 0.56);
+                self.colors.text_cut = blend_rgb(color, self.colors.text, 0.42);
+            }
+            1 => {
+                let step = if self.is_dark { 1 } else { -1 };
+                self.colors.surface = color;
+                self.colors.hover = shift_rgb(color, step * 8);
+                self.colors.border = shift_rgb(color, step * 16);
+            }
+            2 => {
+                self.colors.accent = color;
+                self.colors.select = blend_rgb(self.colors.main, color, 0.22);
+            }
+            3 => {
+                self.colors.text = color;
+                self.colors.muted = blend_rgb(self.colors.main, color, 0.56);
+                self.colors.text_cut = blend_rgb(self.colors.main, color, 0.42);
+            }
+            _ => {
+                self.colors.dir = color;
+            }
+        }
+    }
+
+    pub fn format_toml(&self) -> String {
         let pins_toml = format_toml_string_array("pinned_folders", &self.pinned_folders);
-        let body = format!(
+        let persist_colors = self.theme_name == "custom"
+            || self.colors != Self::from_preset(&self.theme_name).colors;
+        let color_section = if persist_colors {
+            let c = self.colors;
+            format!(
+                "# Custom theme colors\n\
+                 dark_titlebar = {}\n\
+                 bg_tabbar = \"{}\"\n\
+                 bg_main = \"{}\"\n\
+                 bg_sidebar = \"{}\"\n\
+                 bg_surface = \"{}\"\n\
+                 bg_input = \"{}\"\n\
+                 bg_hover = \"{}\"\n\
+                 bg_select = \"{}\"\n\
+                 border = \"{}\"\n\
+                 text = \"{}\"\n\
+                 muted = \"{}\"\n\
+                 accent = \"{}\"\n\
+                 dir = \"{}\"\n\
+                 zip = \"{}\"\n",
+                self.is_dark,
+                format_hex_color(c.tabbar),
+                format_hex_color(c.main),
+                format_hex_color(c.sidebar),
+                format_hex_color(c.surface),
+                format_hex_color(c.input),
+                format_hex_color(c.hover),
+                format_hex_color(c.select),
+                format_hex_color(c.border),
+                format_hex_color(c.text),
+                format_hex_color(c.muted),
+                format_hex_color(c.accent),
+                format_hex_color(c.dir),
+                format_hex_color(c.zip),
+            )
+        } else {
+            "# Optional hex color overrides (uncomment any line to customize):\n\
+             # bg_main = \"#1E1E21\"\n\
+             # bg_sidebar = \"#1A1A1D\"\n\
+             # bg_surface = \"#232327\"\n\
+             # accent = \"#6B94D6\"\n\
+             # text = \"#E6E6EA\"\n\
+             # dir = \"#D6A962\"\n\
+             # zip = \"#B88A68\"\n"
+                .to_string()
+        };
+
+        format!(
             "# fastfm configuration\n\
-             # Presets: carbon, graphite, paper, obsidian, windy, nord, monochrome, gruvbox, tokyo\n\
+             # Presets: carbon, graphite, paper, obsidian, windy, nord, monochrome, gruvbox, tokyo, copper (or custom)\n\
              # Press Ctrl+, for Settings, Ctrl+Shift+P to cycle themes, or F5 to reload.\n\n\
              # Appearance\n\
              theme = \"{}\"\n\
@@ -531,14 +677,7 @@ impl AppConfig {
              enable_usn_sync = {}\n\
              enable_mft_sizes = {}\n\
              copy_threads = {}\n\n\
-             # Optional hex color overrides (uncomment any line to customize):\n\
-             # bg_main = \"#1E1E21\"\n\
-             # bg_sidebar = \"#1A1A1D\"\n\
-             # bg_surface = \"#232327\"\n\
-             # accent = \"#6B94D6\"\n\
-             # text = \"#E6E6EA\"\n\
-             # dir = \"#D6A962\"\n\
-             # zip = \"#B88A68\"\n",
+             {}",
             self.theme_name,
             self.show_sidebar,
             self.show_statusbar,
@@ -556,14 +695,74 @@ impl AppConfig {
             self.enable_usn_sync,
             self.enable_mft_sizes,
             self.copy_threads,
-        );
+            color_section,
+        )
+    }
+
+    pub fn save(&self) -> Result<PathBuf, String> {
+        let path = Self::config_path();
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("Cannot create config dir: {e}"))?;
+        }
+        let body = self.format_toml();
         fs::write(&path, body).map_err(|e| format!("Cannot write config: {e}"))?;
         Ok(path)
     }
 }
 
+fn format_hex_color(c: u32) -> String {
+    let r = c & 0xFF;
+    let g = (c >> 8) & 0xFF;
+    let b = (c >> 16) & 0xFF;
+    format!("#{r:02X}{g:02X}{b:02X}")
+}
+
+fn is_color_dark(c: u32) -> bool {
+    let r = (c & 0xFF) as f32;
+    let g = ((c >> 8) & 0xFF) as f32;
+    let b = ((c >> 16) & 0xFF) as f32;
+    (0.299 * r + 0.587 * g + 0.114 * b) < 128.0
+}
+
+fn shift_rgb(c: u32, delta: i32) -> u32 {
+    let r = ((c & 0xFF) as i32 + delta).clamp(0, 255) as u8;
+    let g = (((c >> 8) & 0xFF) as i32 + delta).clamp(0, 255) as u8;
+    let b = (((c >> 16) & 0xFF) as i32 + delta).clamp(0, 255) as u8;
+    rgb(r, g, b)
+}
+
+fn blend_rgb(a: u32, b: u32, t: f32) -> u32 {
+    let t = t.clamp(0.0, 1.0);
+    let inv = 1.0 - t;
+    let ar = (a & 0xFF) as f32;
+    let ag = ((a >> 8) & 0xFF) as f32;
+    let ab = ((a >> 16) & 0xFF) as f32;
+    let br = (b & 0xFF) as f32;
+    let bg = ((b >> 8) & 0xFF) as f32;
+    let bb = ((b >> 16) & 0xFF) as f32;
+    rgb(
+        (ar * inv + br * t).round().clamp(0.0, 255.0) as u8,
+        (ag * inv + bg * t).round().clamp(0.0, 255.0) as u8,
+        (ab * inv + bb * t).round().clamp(0.0, 255.0) as u8,
+    )
+}
+
+fn strip_inline_comment(line: &str) -> &str {
+    let mut in_quote: Option<char> = None;
+    for (idx, ch) in line.char_indices() {
+        match in_quote {
+            Some(q) if ch == q => in_quote = None,
+            Some(_) => {}
+            None if ch == '"' || ch == '\'' => in_quote = Some(ch),
+            None if ch == '#' => return &line[..idx],
+            None => {}
+        }
+    }
+    line
+}
+
 fn parse_kv(line: &str) -> Option<(&str, &str)> {
-    let trimmed = line.split('#').next()?.trim();
+    let trimmed = strip_inline_comment(line).trim();
     if trimmed.is_empty() || trimmed.starts_with('[') {
         return None;
     }
@@ -751,6 +950,47 @@ mod portable_tests {
         assert_eq!(cfg.pinned_folders[0], r"D:\Projects\C# Apps");
         assert!(!cfg.toggle_pin(std::path::Path::new(r"C:\Users\mahan\fastfm")));
         assert_eq!(cfg.pinned_folders.len(), 1);
+    }
+
+    #[test]
+    fn test_copper_preset_elevation_and_registration() {
+        assert!(PRESETS.contains(&"copper"));
+        let cfg = AppConfig::from_preset("copper");
+        assert_eq!(cfg.theme_name, "copper");
+        assert!(cfg.is_dark);
+        assert_ne!(cfg.colors.tabbar, cfg.colors.sidebar);
+        assert_ne!(cfg.colors.sidebar, cfg.colors.main);
+        assert_ne!(cfg.colors.main, cfg.colors.surface);
+        assert_ne!(cfg.colors.input, cfg.colors.surface);
+        assert_ne!(cfg.colors.border, cfg.colors.select);
+    }
+
+    #[test]
+    fn test_custom_theme_roundtrip_and_auto_dark_mode() {
+        let mut cfg = AppConfig::from_preset("copper");
+        cfg.set_custom_color(0, rgb(0xF2, 0xEF, 0xEA));
+        cfg.set_custom_color(2, rgb(0xC8, 0x4B, 0x31));
+        cfg.set_custom_color(3, rgb(0x1B, 0x1A, 0x18));
+        assert_eq!(cfg.theme_name, "custom");
+        assert!(!cfg.is_dark);
+
+        let toml = cfg.format_toml();
+        let reloaded = AppConfig::load_from_str(&toml);
+        assert_eq!(reloaded.theme_name, "custom");
+        assert!(!reloaded.is_dark);
+        assert_eq!(reloaded.colors.main, rgb(0xF2, 0xEF, 0xEA));
+        assert_eq!(reloaded.colors.accent, rgb(0xC8, 0x4B, 0x31));
+        assert_eq!(reloaded.colors.text, rgb(0x1B, 0x1A, 0x18));
+    }
+
+    #[test]
+    fn test_preset_manual_override_preserved_on_save() {
+        let raw = "theme = \"nord\"\naccent = \"#E07A48\"\n";
+        let cfg = AppConfig::load_from_str(raw);
+        assert_eq!(cfg.theme_name, "nord");
+        assert_eq!(cfg.colors.accent, rgb(0xE0, 0x7A, 0x48));
+        let reloaded = AppConfig::load_from_str(&cfg.format_toml());
+        assert_eq!(reloaded.colors.accent, rgb(0xE0, 0x7A, 0x48));
     }
 }
 
