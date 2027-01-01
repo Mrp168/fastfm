@@ -71,7 +71,7 @@ Optional shell integration (Explorer context menu):
 
 ## Benchmarks
 
-Measured on the author's machine: Ryzen 7 9700X, 32 GB RAM, Gen4 SSD, Windows, elevated for $MFT access (normal use does not require administrator rights). Your numbers will differ — run `fastfm.exe --diag` and `fastfm.exe --bench-threads` to measure on your own system. Updated 2026-12-30 on main `199f6fa`, elevated (admin) on Grobi: `--diag` 17/17 passed; bench medians as noted per row (empty folder median of 5, 100k open median of 3). Earlier copy medians are kept and labeled as earlier; small-file copy depends heavily on the destination drive and antivirus.
+Measured on the author's machine: Ryzen 7 9700X, 32 GB RAM, Gen4 SSD, Windows, elevated for $MFT access (normal use does not require administrator rights). Your numbers will differ — run `fastfm.exe --diag` and `fastfm.exe --bench-threads` to measure on your own system. Updated 2027-01-01 on `v0.1.4`, elevated (admin): `--diag` 17/17 passed (0 Clippy warnings); bench medians as noted per row (empty folder median of 5, 100k open median of 3). Earlier copy medians are kept and labeled as earlier; small-file copy depends heavily on the destination drive and antivirus.
 
 | Test | Result |
 | --- | --- |
@@ -81,9 +81,9 @@ Measured on the author's machine: Ryzen 7 9700X, 32 GB RAM, Gen4 SSD, Windows, e
 | Sort 100,000 entries | 0.31 ms |
 | Copy 10,000 × 4 KB files → D: (earlier, 2 threads, median) | 0.80 s |
 | Copy 10,000 × 4 KB files → C: (earlier, 2 threads, median) | 1.72 s |
-| Copy 10,000 × 4 KB files, C: Temp (4 threads, 2026-12-30) | 2.17 s |
-| Extract 10,000-file ZIP | 1.98 s |
-| Compress 10,000 files (16 threads) | 0.23 s |
+| Copy 10,000 × 4 KB files, C: Temp (4 threads, 2027-01-01) | 2.10 s |
+| Extract 10,000-file ZIP | 1.86 s |
+| Compress 10,000 files (16 threads) | 0.21 s |
 | Whole-PC MFT search index build (admin) | 1,689.9 ms, 1,552,390 entries |
 | MFT search query "test" / "beamng" | 7.05 ms (21,771 hits) / 1.65 ms (20 hits) |
 | Filter 100,000 entries | 0.82 ms |
@@ -91,7 +91,7 @@ Measured on the author's machine: Ryzen 7 9700X, 32 GB RAM, Gen4 SSD, Windows, e
 | Sidebar render | 0.26 ms |
 | RAM, 100,000-file folder open | 8.80 MB private working set / 15.60 MB total |
 | RAM at startup (initial / final / peak, --diag) | 7.32 MB / 11.81 MB / 12.43 MB |
-| Binary size | 3.57 MB exe (current main; v0.1.2 downloads unchanged: 1.53 MB x64 portable zip, 1.57 MB x64 MSI installer) |
+| Binary size | 2.67 MB exe (2,734 KB on v0.1.4 with fat LTO + abort; v0.1.2 downloads: 1.53 MB x64 portable zip, 1.57 MB x64 MSI installer) |
 
 Notes from tuning, for the curious:
 
@@ -143,17 +143,18 @@ code. The others lead on archive formats (Flux, RustCommander), ecosystem
 numbers yourself with `--diag` and `--bench`.
 ## Features
 
-- Tabs with session restore, split view, tab right-click menu (Duplicate / Reopen Closed / Close / Close Others / Close to the Right) *(next release)*
+- Tabs with session restore, split view, tab right-click menu (Duplicate / Reopen Closed / Close / Close Others / Close to the Right)
 - Breadcrumb navigation, draggable columns, per-folder sort, filter and search
 - Live directory sync via USN journal
 - Instant folder sizes via MFT index (lazy per drive, scoped cache)
 - Archives as folders (zip and multipart), Quick Look-style preview
 - Pinned Quick Access folders (persisted, reorderable) and Open in Terminal (`Alt+T`)
+- New in v0.1.4: **Copper** preset (10 built-in themes) + native Win32 **Custom Theme** color pickers (ChooseColorW), native conflict dialog, expanded Ctrl+Z undo for moves & recycle, Explorer escape hatch, address bar Tab autocomplete, breadcrumb menus, fat LTO + abort (~25% smaller binary at 2.67 MB), lazy dirsize pool, ExtTextOutW row rendering, and 0 Clippy warnings
 - New in v0.1.2: faster large-folder and archive browsing, MSI desktop shortcut with same-version upgrade and optional auto-launch, the default-open-verb shell fix, PE version sync, Recycle Bin Original Location column (sortable/resizable), live multi-drive watcher, and scrollable sidebar
 - Built-in Recycle Bin: browse, restore selected/all, empty with live total size, delete permanently, safe double-click preview/open for recycled files and folders
 - Undo/redo, batch rename
 - Explorer context-menu integration (`--install-shell` / `--uninstall-shell`)
-- OLE drag & drop, shell associations, themes with DPI-aware rebuilds, incl. Carbon theme with dynamic 3x3 sidebar swatch, dimmed extensions, mono metadata, inline size micro-bars, 10-segment drive meters, inset accent rails, hover-only tab close, and mono telemetry *(next release)*
+- OLE drag & drop, shell associations, themes with DPI-aware rebuilds, incl. Carbon theme with dynamic 3x3 sidebar swatch, dimmed extensions, mono metadata, inline size micro-bars, 10-segment drive meters, inset accent rails, hover-only tab close, and mono telemetry
 - Built-in diagnostics and benchmarks: `--diag`, `--bench`, `--bench-threads`
 
 More: [How fastfm works](docs/architecture.md) · [Keyboard shortcuts](docs/keyboard-shortcuts.md) · [Changelog](CHANGELOG.md)
